@@ -1,5 +1,14 @@
 {
   "episodes": {
+    "qwerky2003hush.podbean.com/291a0de3-5cac-5a06-bb32-ba70fb852e87": {
+      "duration_seconds": 299,
+      "ia_url": "https://archive.org/download/against-the-grain-podcast/2026-11-20_012.mp3",
+      "pub_date": "2026-11-20T13:10:41+05:00",
+      "sha256": "e952534a2020495ec3b910ab5d76acb4efc13674bf0ece6d8f31ecd026d78116",
+      "size_bytes": 7302370,
+      "status": "migrated",
+      "title": "Artificial Consciousness: Can Synthetic Minds Claim Moral Standing? \u2014 2026-11-20"
+    },
     "qwerky2003hush.podbean.com/52f5c1cc-c0b6-5160-a9f3-6b4c871d5893": {
       "duration_seconds": 321,
       "ia_url": "https://archive.org/download/against-the-grain-podcast/2026-11-25_007.mp3",
@@ -98,6 +107,15 @@
       "size_bytes": 7939300,
       "status": "migrated",
       "title": "Radical Honesty vs Protective Diplomacy in Love \u2014 2026-11-29"
+    },
+    "qwerky2003hush.podbean.com/e893d001-fd02-5564-aec7-abc896b589b0": {
+      "duration_seconds": 275,
+      "ia_url": "https://archive.org/download/against-the-grain-podcast/2026-11-19_013.mp3",
+      "pub_date": "2026-11-19T22:41:36+05:00",
+      "sha256": "27ccb129d3f0f197d9f120ba9e994fd0f1b2236579bda3fdea4133ddcabdf743",
+      "size_bytes": 6742415,
+      "status": "migrated",
+      "title": "Against the Grain \u2014 2026-11-19"
     }
   }
 }
