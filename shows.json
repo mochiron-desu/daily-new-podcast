@@ -30,7 +30,7 @@
       "category": "Education",
       "explicit": false,
       "itunes_type": "episodic",
-      "artwork_path": "assets/cover.jpg",
+      "artwork_path": "assets/against_the_grain/cover.jpg",
       "config_path": "configs/against_the_grain.yaml"
     }
   ]
