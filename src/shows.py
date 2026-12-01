@@ -57,11 +57,12 @@ def load_shows_registry(base_dir: Path, registry_path: Path | None = None) -> tu
 
     for item in raw.get("shows", []):
         sid = str(item["id"]).strip()
-        email_env = str(item.get("owner_email_env", "PODCAST_OWNER_EMAIL")).strip()
+        email_env = str(item.get("owner_email_env", "")).strip()
+        explicit_email = str(item.get("owner_email", "")).strip()
         owner_email = (
-            os.getenv(email_env, "").strip()
+            (os.getenv(email_env, "").strip() if email_env else "")
+            or explicit_email
             or os.getenv("PODCAST_OWNER_EMAIL", "").strip()
-            or str(item.get("owner_email", "")).strip()
         )
         shows[sid] = ShowDefinition(
             id=sid,
