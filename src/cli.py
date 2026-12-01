@@ -71,6 +71,13 @@ async def _cmd_doctor(args: argparse.Namespace) -> int:
         print(f"[{ptag}] Publisher  : {cfg.publisher_backend} — {pub_msg}")
         if not pub_ok:
             failures += 1
+    elif cfg.publisher_backend == "internet_archive":
+        configured = bool(cfg.internet_archive.access_key_id and cfg.internet_archive.secret_access_key)
+        ptag = "OK" if configured else "WARN"
+        print(
+            f"[{ptag}] Publisher  : internet_archive (identifier={cfg.internet_archive.identifier}) "
+            f"{'credentials present' if configured else 'credentials missing (set IA_ACCESS_KEY_ID & IA_SECRET_ACCESS_KEY)'}"
+        )
     else:
         configured = bool(cfg.podbean.client_id and cfg.podbean.client_secret)
         ptag = "OK" if configured else "WARN"

@@ -9,6 +9,8 @@ build/
 
 # Local storage & runtime data
 storage/
+podcasts/*/episodes/
+podcasts/shared/logs/
 *.sqlite
 *.sqlite3
 *.db

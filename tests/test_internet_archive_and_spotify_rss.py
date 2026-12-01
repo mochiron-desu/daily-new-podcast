@@ -1,0 +1,202 @@
+"""Tests for Internet Archive publisher, show registry, Spotify RSS, and migration."""
+
+from __future__ import annotations
+
+from datetime import date, datetime, timezone
+from pathlib import Path
+from unittest.mock import MagicMock
+
+import pytest
+
+from migrate_podbean import _discover_from_rss
+from src.config import InternetArchiveConfig
+from src.publisher.base import PublisherError
+from src.publisher.feed_validator import validate_rss_feed_xml
+from src.publisher.internet_archive import (
+    InternetArchivePublisher,
+    ThrottlingError,
+    build_ia_direct_url,
+    get_ia_upload_delay_seconds,
+)
+from src.publisher.spotify_rss import RssEpisodeInput, build_spotify_rss_xml
+from src.shows import ShowDefinition, load_shows_registry, resolve_show_paths
+
+
+def test_build_ia_direct_url():
+    assert (
+        build_ia_direct_url("daily-morning-brief", "2026-12-01.mp3")
+        == "https://archive.org/download/daily-morning-brief/2026-12-01.mp3"
+    )
+
+
+@pytest.mark.asyncio
+async def test_ia_publisher_missing_credentials(tmp_path: Path):
+    mp3 = tmp_path / "ep.mp3"
+    mp3.write_bytes(b"fake-mp3")
+    pub = InternetArchivePublisher(InternetArchiveConfig(identifier="test-item"))
+    with pytest.raises(PublisherError, match="credentials missing"):
+        await pub.publish(
+            audio_path=mp3,
+            title="Test",
+            description="Desc",
+            episode_date=date(2026, 12, 1),
+        )
+
+
+@pytest.mark.asyncio
+async def test_ia_publisher_reuses_existing_upload_idempotently(tmp_path: Path, monkeypatch):
+    mp3 = tmp_path / "2026-12-01.mp3"
+    mp3.write_bytes(b"id3-audio-bytes")
+    import hashlib
+
+    md5 = hashlib.md5(b"id3-audio-bytes").hexdigest()
+
+    fake_item = MagicMock()
+    fake_item.exists = True
+    fake_item.files = [{"name": "2026-12-01.mp3", "md5": md5, "size": len(b"id3-audio-bytes")}]
+
+    pub = InternetArchivePublisher(
+        InternetArchiveConfig(
+            access_key_id="key",
+            secret_access_key="secret",
+            identifier="test-show",
+        ),
+        base_backoff_seconds=0.01,
+    )
+    monkeypatch.setattr(pub, "_get_item", lambda: fake_item)
+
+    res = await pub.publish(
+        audio_path=mp3,
+        title="Episode 1",
+        description="Summary",
+        episode_date=date(2026, 12, 1),
+    )
+    assert res.media_url == "https://archive.org/download/test-show/2026-12-01.mp3"
+    fake_item.upload.assert_not_called()
+
+
+def test_show_registry_and_paths(tmp_path: Path):
+    repo_root = Path(__file__).resolve().parent.parent
+    _, shows = load_shows_registry(repo_root)
+    assert "morning-briefing" in shows
+    assert "against-the-grain" in shows
+
+    paths = resolve_show_paths(tmp_path, "morning-briefing", create=True)
+    assert paths.episodes_dir.is_dir()
+    assert paths.artwork_dir.is_dir()
+    assert paths.metadata_dir.is_dir()
+    assert paths.shared_logs_dir.is_dir()
+
+
+def test_spotify_rss_build_and_validate():
+    show = ShowDefinition(
+        id="morning-briefing",
+        name="Daily Morning Brief",
+        archive_identifier="daily-morning-brief-podcast",
+        feed_filename="morning-briefing.xml",
+        title="Daily Morning Brief",
+        description="Daily news briefing.",
+        language="en",
+        author="Suraj",
+        owner_email="suraj@podcaster.org",
+        category="News",
+        explicit=False,
+        itunes_type="episodic",
+    )
+    ep = RssEpisodeInput(
+        guid="podbean-guid-123",
+        title="Episode 1",
+        description="First episode",
+        pub_date=datetime(2026, 12, 1, 6, 0, tzinfo=timezone.utc),
+        media_url="https://archive.org/download/daily-morning-brief-podcast/2026-12-01.mp3",
+        size_bytes=1024000,
+        duration_seconds=320,
+    )
+    xml_bytes = build_spotify_rss_xml(
+        show,
+        [ep],
+        feed_base_url="https://suraj.github.io/daily-news-podcast",
+    )
+    res = validate_rss_feed_xml(
+        xml_bytes,
+        feed_url="https://suraj.github.io/daily-news-podcast/podcasts/morning-briefing.xml",
+    )
+    assert res.ok, f"Unexpected validation errors: {res.errors}"
+
+
+def test_spotify_rss_validator_rejects_placeholder_email():
+    show = ShowDefinition(
+        id="test",
+        name="Test",
+        archive_identifier="test",
+        feed_filename="test.xml",
+        title="Test",
+        description="Desc",
+        owner_email="user@example.com",
+    )
+    ep = RssEpisodeInput(
+        guid="g1",
+        title="Ep 1",
+        description="Desc",
+        pub_date=datetime(2026, 12, 1, 6, 0, tzinfo=timezone.utc),
+        media_url="https://archive.org/download/test/ep1.mp3",
+        size_bytes=1000,
+    )
+    xml_bytes = build_spotify_rss_xml(show, [ep], feed_base_url="https://example.github.io/repo")
+    res = validate_rss_feed_xml(xml_bytes)
+    assert not res.ok
+    assert any("email" in e.lower() for e in res.errors)
+
+
+def test_discover_from_rss_xml(tmp_path: Path):
+    rss_file = tmp_path / "podbean.xml"
+    rss_file.write_text(
+        """<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0">
+  <channel>
+    <title>Test Show</title>
+    <item>
+      <title>Ep 1</title>
+      <guid>guid-1</guid>
+      <pubDate>Mon, 01 Dec 2026 06:00:00 +0000</pubDate>
+      <enclosure url="https://podbean.example/ep1.mp3" length="12345" type="audio/mpeg"/>
+    </item>
+  </channel>
+</rss>""",
+        encoding="utf-8",
+    )
+    eps = _discover_from_rss(str(rss_file))
+    assert len(eps) == 1
+    assert eps[0]["guid"] == "guid-1"
+    assert eps[0]["source_url"] == "https://podbean.example/ep1.mp3"
+
+
+def test_ia_upload_delay_env(monkeypatch):
+    monkeypatch.delenv("IA_UPLOAD_DELAY_SECONDS", raising=False)
+    assert get_ia_upload_delay_seconds() == 60.0
+    monkeypatch.setenv("IA_UPLOAD_DELAY_SECONDS", "15")
+    assert get_ia_upload_delay_seconds() == 15.0
+
+
+@pytest.mark.asyncio
+async def test_ia_publisher_raises_throttling_error_on_repeated_503(monkeypatch):
+    pub = InternetArchivePublisher(
+        InternetArchiveConfig(
+            access_key_id="key",
+            secret_access_key="secret",
+            identifier="test-show",
+        ),
+        max_retries=2,
+        base_backoff_seconds=0.01,
+    )
+
+    class Fake503(Exception):
+        def __init__(self):
+            super().__init__("503 SlowDown")
+            self.response = MagicMock(status_code=503, headers={"Retry-After": "0.01"})
+
+    def _fail():
+        raise Fake503()
+
+    with pytest.raises(ThrottlingError, match="throttled repeatedly"):
+        await pub._run_with_retries("upload", _fail)

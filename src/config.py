@@ -114,6 +114,15 @@ class PodbeanConfig:
 
 
 @dataclass(frozen=True)
+class InternetArchiveConfig:
+    access_key_id: str = ""
+    secret_access_key: str = ""
+    identifier: str = ""
+    collection: str = "opensource_audio"
+    mediatype: str = "audio"
+
+
+@dataclass(frozen=True)
 class TelegramConfig:
     bot_token: str = ""
     chat_id: str = ""
@@ -148,6 +157,7 @@ class AppConfig:
     failover: FailoverConfig
     notebooklm: NotebookLMConfig
     podbean: PodbeanConfig
+    internet_archive: InternetArchiveConfig
     telegram: TelegramConfig
     publisher_backend: str
     ffmpeg_bin: str
@@ -447,12 +457,24 @@ def load_config(
         publish_status=_env_str("PODBEAN_PUBLISH_STATUS", "publish") or "publish",
         episode_type=_env_str("PODBEAN_EPISODE_TYPE", "public") or "public",
     )
+    ia_identifier = (
+        _env_str(f"IA_IDENTIFIER_{podcast.show_id.upper()}")
+        or _env_str("IA_IDENTIFIER")
+        or podcast.show_id.replace("_", "-")
+    )
+    internet_archive = InternetArchiveConfig(
+        access_key_id=_env_str("IA_ACCESS_KEY_ID", ""),
+        secret_access_key=_env_str("IA_SECRET_ACCESS_KEY", ""),
+        identifier=ia_identifier,
+        collection=_env_str("IA_COLLECTION", "opensource_audio") or "opensource_audio",
+        mediatype=_env_str("IA_MEDIATYPE", "audio") or "audio",
+    )
     telegram = _resolve_telegram_config()
 
-    publisher_backend = _env_str("PUBLISHER_BACKEND", "podbean").lower()
-    if publisher_backend not in {"podbean", "local_rss"}:
+    publisher_backend = _env_str("PUBLISHER_BACKEND", "internet_archive").lower()
+    if publisher_backend not in {"internet_archive", "podbean", "local_rss"}:
         raise ValueError(
-            f"PUBLISHER_BACKEND must be 'podbean' or 'local_rss', got '{publisher_backend}'"
+            f"PUBLISHER_BACKEND must be 'internet_archive', 'podbean', or 'local_rss', got '{publisher_backend}'"
         )
 
     feeds = tuple(
@@ -475,6 +497,7 @@ def load_config(
         failover=failover,
         notebooklm=notebooklm,
         podbean=podbean,
+        internet_archive=internet_archive,
         telegram=telegram,
         publisher_backend=publisher_backend,
         ffmpeg_bin=_env_str("FFMPEG_BIN", "ffmpeg") or "ffmpeg",

@@ -1,0 +1,37 @@
+{
+  "github_pages_base_url": "https://mochiron-desu.github.io/daily-new-podcast",
+  "shows": [
+    {
+      "id": "morning-briefing",
+      "name": "Daily Morning Brief",
+      "archive_identifier": "daily-morning-brief-podcast",
+      "feed_filename": "morning-briefing.xml",
+      "title": "Daily Morning Brief",
+      "description": "Comprehensive daily briefing from reliable Indian media covering national & regional news, international affairs, sports, and technology.",
+      "language": "en",
+      "author": "Suraj & AI Hosts",
+      "owner_email_env": "PODCAST_OWNER_EMAIL",
+      "category": "News",
+      "explicit": false,
+      "itunes_type": "episodic",
+      "artwork_path": "assets/cover.jpg",
+      "config_path": "config.yaml"
+    },
+    {
+      "id": "against-the-grain",
+      "name": "Against the Grain",
+      "archive_identifier": "against-the-grain-podcast",
+      "feed_filename": "against-the-grain.xml",
+      "title": "Against the Grain",
+      "description": "Ideas worth disagreeing about. Two uncompromising perspectives. One difficult question. No manufactured consensus.",
+      "language": "en",
+      "author": "Suraj & AI Sparring Hosts",
+      "owner_email_env": "PODCAST_OWNER_EMAIL",
+      "category": "Society & Culture",
+      "explicit": false,
+      "itunes_type": "episodic",
+      "artwork_path": "assets/cover.jpg",
+      "config_path": "configs/against_the_grain.yaml"
+    }
+  ]
+}
