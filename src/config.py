@@ -460,8 +460,21 @@ def load_config(
     ia_identifier = (
         _env_str(f"IA_IDENTIFIER_{podcast.show_id.upper()}")
         or _env_str("IA_IDENTIFIER")
-        or podcast.show_id.replace("_", "-")
     )
+    if not ia_identifier and (resolved_base / "shows.json").is_file():
+        try:
+            from .shows import load_shows_registry
+            _, reg_shows = load_shows_registry(resolved_base)
+            norm_id = podcast.show_id.replace("_", "-")
+            matched_show = reg_shows.get(podcast.show_id) or reg_shows.get(norm_id)
+            if matched_show is None and norm_id in {"daily-news", "daily-news-podcast", "default"}:
+                matched_show = reg_shows.get("morning-briefing")
+            if matched_show is not None:
+                ia_identifier = matched_show.archive_identifier
+        except Exception:
+            pass
+    if not ia_identifier:
+        ia_identifier = podcast.show_id.replace("_", "-")
     internet_archive = InternetArchiveConfig(
         access_key_id=_env_str("IA_ACCESS_KEY_ID", ""),
         secret_access_key=_env_str("IA_SECRET_ACCESS_KEY", ""),
