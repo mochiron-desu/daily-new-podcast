@@ -3,17 +3,77 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>Podcast RSS Feeds</title>
-  <style>
-    body { font-family: system-ui, sans-serif; max-width: 680px; margin: 3rem auto; padding: 0 1rem; line-height: 1.6; }
-    code { background: #f4f4f5; padding: 0.15rem 0.35rem; border-radius: 4px; }
-  </style>
+  <title>Mochiron Desu — Podcast Dossiers &amp; Feeds</title>
+  <link rel="stylesheet" href="./assets/blog.css" />
 </head>
 <body>
-  <h1>Podcast RSS Feeds</h1>
-  <ul>
-    <li><strong>Daily Morning Brief:</strong> <a href="./podcasts/morning-briefing.xml"><code>podcasts/morning-briefing.xml</code></a></li>
-    <li><strong>Against the Grain:</strong> <a href="./podcasts/against-the-grain.xml"><code>podcasts/against-the-grain.xml</code></a></li>
-  </ul>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <a class="brand" href="./index.html">Podcast Dossiers</a>
+      <nav class="nav-links">
+        <a class="nav-link active" href="./index.html">All Shows</a>
+        <a class="nav-link" href="./morning-briefing.html">Daily News Bites</a>
+        <a class="nav-link" href="./against-the-grain.html">Against The Grain</a>
+      </nav>
+    </div>
+  </header>
+
+  <main class="container">
+    <section class="hero">
+      <h1>Daily Briefings &amp; Debate Dossiers</h1>
+      <p>Read the full structured research dossiers behind every episode, explore sources, and listen directly from the archive.</p>
+    </section>
+
+    <section class="show-grid">
+      <article class="show-card" data-show-card data-rss-url="./podcasts/morning-briefing.xml">
+        <div class="show-card-header">
+          <img class="show-cover" src="./podcasts/morning-briefing/artwork/cover.jpg" alt="Daily News Bites cover" />
+          <div>
+            <span class="show-tag">Daily Briefing</span>
+            <h2>Daily News Bites</h2>
+          </div>
+        </div>
+        <div class="show-card-body">
+          <p class="show-desc">Comprehensive daily briefing from reliable Indian media covering national &amp; regional news, international affairs, sports, and technology.</p>
+          <div class="latest-box" data-latest-episode>
+            <div class="empty-state">Loading latest episode...</div>
+          </div>
+          <div class="show-actions">
+            <a class="btn btn-primary" href="./morning-briefing.html">Read Daily Dossiers</a>
+            <a class="btn" href="./podcasts/morning-briefing.xml">RSS Feed</a>
+          </div>
+        </div>
+      </article>
+
+      <article class="show-card" data-show-card data-rss-url="./podcasts/against-the-grain.xml">
+        <div class="show-card-header">
+          <img class="show-cover" src="./podcasts/against-the-grain/artwork/cover-v2.jpg" alt="Against The Grain cover" />
+          <div>
+            <span class="show-tag debate">Debate &amp; Philosophy</span>
+            <h2>Against The Grain</h2>
+          </div>
+        </div>
+        <div class="show-card-body">
+          <p class="show-desc">Ideas worth disagreeing about. Two uncompromising perspectives. One difficult question. No manufactured consensus.</p>
+          <div class="latest-box" data-latest-episode>
+            <div class="empty-state">Loading latest episode...</div>
+          </div>
+          <div class="show-actions">
+            <a class="btn btn-primary" href="./against-the-grain.html">Read All Episodes</a>
+            <a class="btn" href="./podcasts/against-the-grain.xml">RSS Feed</a>
+          </div>
+        </div>
+      </article>
+    </section>
+
+    <footer class="footer">
+      Published automatically via GitHub Pages · Audio hosted on Internet Archive
+    </footer>
+  </main>
+
+  <script src="./assets/blog.js"></script>
+  <script>
+    window.PodcastBlog.initLandingPage();
+  </script>
 </body>
 </html>

@@ -1,0 +1,51 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Daily News Bites — Dossier Blog</title>
+  <link rel="stylesheet" href="./assets/blog.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <a class="brand" href="./index.html">Podcast Dossiers</a>
+      <nav class="nav-links">
+        <a class="nav-link" href="./index.html">All Shows</a>
+        <a class="nav-link active" href="./morning-briefing.html">Daily News Bites</a>
+        <a class="nav-link" href="./against-the-grain.html">Against The Grain</a>
+      </nav>
+    </div>
+  </header>
+
+  <main class="container">
+    <div class="blog-header">
+      <img src="./podcasts/morning-briefing/artwork/cover.jpg" alt="Daily News Bites" />
+      <div>
+        <h1>Daily News Bites — Dossier Blog</h1>
+        <p>Curated daily news dossiers, primary links, and audio briefings.</p>
+      </div>
+    </div>
+
+    <div class="blog-layout">
+      <aside class="sidebar">
+        <input id="episode-search" class="search-input" type="search" placeholder="Filter by date or headline..." />
+        <div id="episode-list" class="episode-list"></div>
+      </aside>
+
+      <article id="article-content" class="article-card">
+        <div class="empty-state">Loading episodes...</div>
+      </article>
+    </div>
+  </main>
+
+  <script src="./assets/blog.js"></script>
+  <script>
+    window.PodcastBlog.initShowBlog({
+      rssUrl: "./podcasts/morning-briefing.xml",
+      manifestUrl: "./dossiers/morning-briefing/manifest.json",
+      dossierBaseUrl: "./dossiers/morning-briefing"
+    });
+  </script>
+</body>
+</html>

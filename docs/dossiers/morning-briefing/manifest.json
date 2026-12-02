@@ -1,0 +1,16 @@
+{
+  "episodes": [
+    {
+      "date": "2026-12-01",
+      "guid": "morning-briefing-2026-12-01",
+      "title": "Daily Brief — 2026-12-01",
+      "file": "dossier_2026-12-01.md"
+    },
+    {
+      "date": "2026-11-14",
+      "guid": "morning-briefing-2026-11-14",
+      "title": "Daily Brief — 2026-11-14",
+      "file": "dossier_2026-11-14.md"
+    }
+  ]
+}

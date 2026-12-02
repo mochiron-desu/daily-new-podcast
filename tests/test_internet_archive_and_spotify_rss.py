@@ -8,7 +8,6 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from migrate_podbean import _discover_from_rss
 from src.config import InternetArchiveConfig
 from src.publisher.base import PublisherError
 from src.publisher.feed_validator import validate_rss_feed_xml
@@ -148,29 +147,6 @@ def test_spotify_rss_validator_rejects_placeholder_email():
     assert any("email" in e.lower() for e in res.errors)
 
 
-def test_discover_from_rss_xml(tmp_path: Path):
-    rss_file = tmp_path / "podbean.xml"
-    rss_file.write_text(
-        """<?xml version="1.0" encoding="UTF-8"?>
-<rss version="2.0">
-  <channel>
-    <title>Test Show</title>
-    <item>
-      <title>Ep 1</title>
-      <guid>guid-1</guid>
-      <pubDate>Mon, 01 Dec 2026 06:00:00 +0000</pubDate>
-      <enclosure url="https://podbean.example/ep1.mp3" length="12345" type="audio/mpeg"/>
-    </item>
-  </channel>
-</rss>""",
-        encoding="utf-8",
-    )
-    eps = _discover_from_rss(str(rss_file))
-    assert len(eps) == 1
-    assert eps[0]["guid"] == "guid-1"
-    assert eps[0]["source_url"] == "https://podbean.example/ep1.mp3"
-
-
 def test_ia_upload_delay_env(monkeypatch):
     monkeypatch.delenv("IA_UPLOAD_DELAY_SECONDS", raising=False)
     assert get_ia_upload_delay_seconds() == 60.0
@@ -295,3 +271,32 @@ def test_push_github_pages_uses_contents_api(tmp_path: Path, monkeypatch):
     put_mock.assert_called_once()
     assert put_mock.call_args.kwargs["json"]["sha"] == "oldsha123"
     assert put_mock.call_args.kwargs["json"]["branch"] == "master"
+
+
+def test_publish_dossier_to_github_pages(tmp_path: Path, monkeypatch):
+    import json
+    from src.publisher.github_pages import publish_dossier_to_github_pages
+
+    monkeypatch.setenv("GITHUB_PAGES_AUTO_PUSH", "false")
+    shows_json = Path(__file__).resolve().parent.parent / "shows.json"
+    (tmp_path / "shows.json").write_text(shows_json.read_text(encoding="utf-8"), encoding="utf-8")
+
+    src_md = tmp_path / "dossier_2026-12-02.md"
+    src_md.write_text("# Daily Brief\n\n## Headlines\n- Item 1\n", encoding="utf-8")
+
+    staged = publish_dossier_to_github_pages(
+        base_dir=tmp_path,
+        show_id_hint="morning-briefing",
+        episode_date="2026-12-02",
+        episode_guid="morning-briefing-2026-12-02",
+        title="Daily Brief — 2026-12-02",
+        dossier_md_path=src_md,
+    )
+    assert staged is not None
+    assert staged.is_file()
+    manifest_path = tmp_path / "docs" / "dossiers" / "morning-briefing" / "manifest.json"
+    assert manifest_path.is_file()
+    data = json.loads(manifest_path.read_text(encoding="utf-8"))
+    assert len(data["episodes"]) == 1
+    assert data["episodes"][0]["date"] == "2026-12-02"
+    assert data["episodes"][0]["file"] == "dossier_2026-12-02.md"

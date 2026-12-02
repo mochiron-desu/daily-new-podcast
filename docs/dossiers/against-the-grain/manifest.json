@@ -1,0 +1,32 @@
+{
+  "episodes": [
+    {
+      "date": "2026-11-21",
+      "guid": "against-the-grain-2026-11-21-reparative-chivalry-vs-symmetric-egalitarianism",
+      "title": "Reparative Chivalry Vs Symmetric Egalitarianism — 2026-11-21",
+      "file": "dossier_2026-11-21_reparative-chivalry-vs-symmetric-egalitarianism.md",
+      "category": "Debate"
+    },
+    {
+      "date": "2026-11-19",
+      "guid": "against-the-grain-2026-11-19-ubi-vs-job-guarantee",
+      "title": "Ubi Vs Job Guarantee — 2026-11-19",
+      "file": "dossier_2026-11-19_ubi-vs-job-guarantee.md",
+      "category": "Debate"
+    },
+    {
+      "date": "2026-11-19",
+      "guid": "against-the-grain-2026-11-19-nonviolent-communication-vs-hard-boundaries",
+      "title": "Nonviolent Communication Vs Hard Boundaries — 2026-11-19",
+      "file": "dossier_2026-11-19_nonviolent-communication-vs-hard-boundaries.md",
+      "category": "Debate"
+    },
+    {
+      "date": "2026-11-19",
+      "guid": "against-the-grain-2026-11-19-ai-consciousness-moral-status",
+      "title": "Ai Consciousness Moral Status — 2026-11-19",
+      "file": "dossier_2026-11-19_ai-consciousness-moral-status.md",
+      "category": "Debate"
+    }
+  ]
+}

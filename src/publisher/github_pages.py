@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import json
 import logging
 import os
 import shutil
@@ -15,7 +16,7 @@ import feedparser
 import httpx
 
 from ..shows import ShowDefinition, load_shows_registry, resolve_show_paths
-from ..utils import atomic_write_bytes, ensure_dir
+from ..utils import atomic_write_bytes, atomic_write_text, ensure_dir
 from .feed_validator import validate_rss_feed_xml
 from .spotify_rss import RssEpisodeInput, build_spotify_rss_xml, get_mp3_duration_seconds
 
@@ -209,6 +210,20 @@ def _parse_existing_rss_episodes(feed_path: Path) -> list[RssEpisodeInput]:
     return items
 
 
+def _resolve_show_from_registry(base_dir: Path, show_id_hint: str) -> tuple[str, ShowDefinition] | None:
+    registry_path = base_dir / "shows.json"
+    if not registry_path.is_file():
+        return None
+    pages_base, shows = load_shows_registry(base_dir, registry_path)
+    normalized = show_id_hint.replace("_", "-").strip()
+    show = shows.get(show_id_hint) or shows.get(normalized)
+    if show is None and normalized in {"daily-news", "daily-news-podcast", "default"}:
+        show = shows.get("morning-briefing")
+    if show is None:
+        return None
+    return pages_base, show
+
+
 def merge_and_publish_show_rss(
     *,
     base_dir: Path,
@@ -221,18 +236,11 @@ def merge_and_publish_show_rss(
     audio_path: Path,
 ) -> Path | None:
     """Merge a newly published episode into the show's RSS feed, validate, stage, and push."""
-    registry_path = base_dir / "shows.json"
-    if not registry_path.is_file():
-        return None
-
-    pages_base, shows = load_shows_registry(base_dir, registry_path)
-    normalized = show_id_hint.replace("_", "-").strip()
-    show = shows.get(show_id_hint) or shows.get(normalized)
-    if show is None and normalized in {"daily-news", "daily-news-podcast", "default"}:
-        show = shows.get("morning-briefing")
-    if show is None:
+    resolved = _resolve_show_from_registry(base_dir, show_id_hint)
+    if resolved is None:
         logger.warning("Show '%s' not found in shows.json; skipping RSS feed update.", show_id_hint)
         return None
+    pages_base, show = resolved
 
     docs_feed = base_dir / "docs" / "podcasts" / show.feed_filename
     gh_cfg = _github_api_config()
@@ -276,3 +284,110 @@ def merge_and_publish_show_rss(
     staged = stage_show_for_github_pages(base_dir, show, xml_bytes)
     push_github_pages(base_dir, show)
     return staged
+
+
+def publish_dossier_to_github_pages(
+    *,
+    base_dir: Path,
+    show_id_hint: str,
+    episode_date: str,
+    episode_guid: str,
+    title: str,
+    dossier_md_path: Path,
+    category: str = "",
+    docs_dir_name: str = "docs",
+) -> Path | None:
+    """Stage a show's Markdown dossier and manifest into docs/dossiers/<show_id>/ and push if enabled."""
+    if not dossier_md_path.is_file():
+        logger.warning("Dossier markdown not found at %s; skipping GitHub Pages blog update.", dossier_md_path)
+        return None
+
+    resolved = _resolve_show_from_registry(base_dir, show_id_hint)
+    if resolved is None:
+        logger.warning("Show '%s' not found in shows.json; skipping dossier publish.", show_id_hint)
+        return None
+    _, show = resolved
+
+    dossiers_dir = base_dir / docs_dir_name / "dossiers" / show.id
+    ensure_dir(dossiers_dir)
+
+    target_md = dossiers_dir / dossier_md_path.name
+    md_bytes = dossier_md_path.read_bytes()
+    atomic_write_bytes(target_md, md_bytes)
+
+    manifest_path = dossiers_dir / "manifest.json"
+    gh_cfg = _github_api_config()
+    if gh_cfg is not None:
+        try:
+            token, repo, branch = gh_cfg
+            remote_manifest, _ = _fetch_remote_feed_bytes(
+                repo, branch, f"{docs_dir_name}/dossiers/{show.id}/manifest.json", token
+            )
+            if remote_manifest:
+                atomic_write_bytes(manifest_path, remote_manifest)
+        except Exception as exc:
+            logger.warning("Could not fetch remote dossier manifest (%s); using local copy.", exc)
+
+    entries: list[dict[str, str]] = []
+    if manifest_path.is_file():
+        try:
+            raw = json.loads(manifest_path.read_text(encoding="utf-8"))
+            if isinstance(raw, dict) and isinstance(raw.get("episodes"), list):
+                entries = [e for e in raw["episodes"] if isinstance(e, dict)]
+        except Exception as exc:
+            logger.warning("Could not parse existing manifest %s (%s); rebuilding.", manifest_path, exc)
+
+    new_entry: dict[str, str] = {
+        "date": episode_date,
+        "guid": episode_guid,
+        "title": title,
+        "file": dossier_md_path.name,
+    }
+    if category:
+        new_entry["category"] = category
+
+    by_key = {(str(e.get("date", "")), str(e.get("file", ""))): e for e in entries}
+    by_key[(episode_date, dossier_md_path.name)] = new_entry
+    sorted_entries = sorted(
+        by_key.values(),
+        key=lambda e: (str(e.get("date", "")), str(e.get("file", ""))),
+        reverse=True,
+    )
+    manifest_text = json.dumps({"episodes": sorted_entries}, indent=2, ensure_ascii=False) + "\n"
+    atomic_write_text(manifest_path, manifest_text)
+
+    if os.getenv("GITHUB_PAGES_AUTO_PUSH", "false").lower() not in {"1", "true", "yes"}:
+        logger.info("GITHUB_PAGES_AUTO_PUSH is disabled; staged dossier at %s", target_md)
+        return target_md
+
+    msg = f"docs(dossier): publish {show.id} {episode_date}"
+    if gh_cfg is not None:
+        token, repo, branch = gh_cfg
+        _push_file_via_github_api(
+            repo=repo,
+            branch=branch,
+            repo_path=f"{docs_dir_name}/dossiers/{show.id}/{dossier_md_path.name}",
+            content_bytes=md_bytes,
+            commit_message=msg,
+            token=token,
+        )
+        _push_file_via_github_api(
+            repo=repo,
+            branch=branch,
+            repo_path=f"{docs_dir_name}/dossiers/{show.id}/manifest.json",
+            content_bytes=manifest_text.encode("utf-8"),
+            commit_message=msg,
+            token=token,
+        )
+        return target_md
+
+    if (base_dir / ".git").exists():
+        rel_dir = f"{docs_dir_name}/dossiers/{show.id}"
+        subprocess.run(["git", "add", rel_dir], cwd=str(base_dir), check=True)
+        diff = subprocess.run(["git", "diff", "--cached", "--quiet"], cwd=str(base_dir))
+        if diff.returncode != 0:
+            subprocess.run(["git", "commit", "-m", msg], cwd=str(base_dir), check=True)
+            subprocess.run(["git", "push"], cwd=str(base_dir), check=True)
+            logger.info("Pushed dossier %s for %s to GitHub Pages.", dossier_md_path.name, show.id)
+
+    return target_md

@@ -26,7 +26,7 @@ from .notifications import TelegramNotifier
 from .processor import master_episode_audio
 from .producer import NotebookLMAuthError, generate_ephemeral_audio
 from .publisher import PublisherBackend, build_publisher
-from .publisher.github_pages import merge_and_publish_show_rss
+from .publisher.github_pages import merge_and_publish_show_rss, publish_dossier_to_github_pages
 from .utils import ensure_dir, now_in_timezone
 
 logger = logging.getLogger(__name__)
@@ -419,15 +419,25 @@ async def _run_daily_pipeline_impl(
 
         # 6b. Update show-specific Spotify RSS feed & stage/push to GitHub Pages
         if cfg.publisher_backend == "internet_archive" and published.media_url:
+            ep_guid = f"{cfg.podcast.show_id.replace('_', '-')}-{date_str}"
             merge_and_publish_show_rss(
                 base_dir=cfg.base_dir,
                 show_id_hint=cfg.podcast.show_id,
-                episode_guid=f"{cfg.podcast.show_id.replace('_', '-')}-{date_str}",
+                episode_guid=ep_guid,
                 title=published.title,
                 description=description,
                 pub_date=now_in_timezone(cfg.schedule.timezone),
                 media_url=published.media_url,
                 audio_path=mastered_mp3,
+            )
+            publish_dossier_to_github_pages(
+                base_dir=cfg.base_dir,
+                show_id_hint=cfg.podcast.show_id,
+                episode_date=date_str,
+                episode_guid=ep_guid,
+                title=published.title,
+                dossier_md_path=dossier.markdown_path,
+                category=topic.category if cfg.podcast.show_type == "debate" else "",
             )
 
         # 7. Persist episode & update continuity memory
