@@ -67,7 +67,8 @@ def build_spotify_rss_xml(
 
     base = feed_base_url.rstrip("/")
     channel_link = base or f"https://archive.org/details/{show.archive_identifier}"
-    art = artwork_url or (f"{base}/podcasts/{show.id}/artwork/cover.jpg" if base else "")
+    art_filename = Path(show.artwork_path).name if show.artwork_path else "cover.jpg"
+    art = artwork_url or (f"{base}/podcasts/{show.id}/artwork/{art_filename}" if base else "")
 
     ET.SubElement(channel, "title").text = show.title
     ET.SubElement(channel, "link").text = channel_link
