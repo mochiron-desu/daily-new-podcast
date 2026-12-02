@@ -63,6 +63,22 @@ class RunLockRecord:
     expires_at: str
 
 
+class _TracedSQLiteConnection:
+    """Route conn.execute(...) through conn.cursor() so opentelemetry-instrumentation-sqlite3 captures spans."""
+
+    def __init__(self, conn: sqlite3.Connection) -> None:
+        self._conn = conn
+
+    def execute(self, sql: str, parameters: tuple | list | dict = ()) -> sqlite3.Cursor:
+        return self._conn.cursor().execute(sql, parameters)
+
+    def executemany(self, sql: str, seq_of_parameters) -> sqlite3.Cursor:
+        return self._conn.cursor().executemany(sql, seq_of_parameters)
+
+    def __getattr__(self, name: str):
+        return getattr(self._conn, name)
+
+
 class StateDB:
     """Thread/process-safe SQLite repository for story arcs, episodes, and failover locks."""
 
@@ -72,13 +88,14 @@ class StateDB:
         self.init_db()
 
     @contextmanager
-    def _connect(self) -> Iterator[sqlite3.Connection]:
+    def _connect(self) -> Iterator[_TracedSQLiteConnection]:
         conn = sqlite3.connect(str(self.db_path), timeout=30.0)
         conn.row_factory = sqlite3.Row
         try:
-            conn.execute("PRAGMA journal_mode=WAL;")
-            conn.execute("PRAGMA synchronous=NORMAL;")
-            yield conn
+            wrapped = _TracedSQLiteConnection(conn)
+            wrapped.execute("PRAGMA journal_mode=WAL;")
+            wrapped.execute("PRAGMA synchronous=NORMAL;")
+            yield wrapped
             conn.commit()
         except Exception:
             conn.rollback()

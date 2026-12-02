@@ -8,6 +8,8 @@ from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
 
+from opentelemetry import trace
+
 from .config import AppConfig
 from .harvester import build_dossier, harvest_feeds
 from .harvester.debate_dossier import build_debate_dossier
@@ -28,6 +30,7 @@ from .publisher.github_pages import merge_and_publish_show_rss
 from .utils import ensure_dir, now_in_timezone
 
 logger = logging.getLogger(__name__)
+_tracer = trace.get_tracer(__name__)
 
 
 @dataclass(frozen=True)
@@ -115,6 +118,34 @@ async def run_daily_pipeline(
     force: bool = False,
 ) -> PipelineResult:
     """Execute the daily news podcast pipeline idempotently for target_date."""
+    with _tracer.start_as_current_span("pipeline.run_once") as span:
+        span.set_attribute("podcast.show_id", cfg.podcast.show_id)
+        result = await _run_daily_pipeline_impl(
+            cfg,
+            db=db,
+            publisher=publisher,
+            notifier=notifier,
+            target_date=target_date,
+            dry_run=dry_run,
+            skip_notebooklm=skip_notebooklm,
+            force=force,
+        )
+        span.set_attribute("podcast.episode_date", result.episode_date)
+        span.set_attribute("podcast.status", result.status)
+        return result
+
+
+async def _run_daily_pipeline_impl(
+    cfg: AppConfig,
+    db: StateDB | None = None,
+    publisher: PublisherBackend | None = None,
+    notifier: TelegramNotifier | None = None,
+    *,
+    target_date: date | None = None,
+    dry_run: bool = False,
+    skip_notebooklm: bool = False,
+    force: bool = False,
+) -> PipelineResult:
     ensure_dir(cfg.storage.root)
     state_db = db or StateDB(cfg.storage.db_path)
     pub = publisher or build_publisher(cfg, state_db)
