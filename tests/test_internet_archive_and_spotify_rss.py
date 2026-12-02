@@ -200,3 +200,98 @@ async def test_ia_publisher_raises_throttling_error_on_repeated_503(monkeypatch)
 
     with pytest.raises(ThrottlingError, match="throttled repeatedly"):
         await pub._run_with_retries("upload", _fail)
+
+
+def test_merge_and_publish_resolves_daily_news_alias(tmp_path: Path, monkeypatch):
+    import json
+    from datetime import datetime, timezone
+    from src.publisher.github_pages import merge_and_publish_show_rss
+
+    monkeypatch.delenv("GITHUB_TOKEN", raising=False)
+    monkeypatch.delenv("GH_TOKEN", raising=False)
+    monkeypatch.setenv("GITHUB_PAGES_AUTO_PUSH", "false")
+
+    (tmp_path / "shows.json").write_text(
+        json.dumps(
+            {
+                "github_pages_base_url": "https://example.github.io/pod",
+                "shows": [
+                    {
+                        "id": "morning-briefing",
+                        "name": "Daily Morning Brief",
+                        "archive_identifier": "daily-morning-brief-podcast",
+                        "feed_filename": "morning-briefing.xml",
+                        "title": "Daily News Bites",
+                        "description": "Daily briefing",
+                        "language": "en",
+                        "author": "Mochiron Desu",
+                        "owner_email": "test@example.com",
+                        "category": "News",
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    mp3 = tmp_path / "2026-12-02.mp3"
+    mp3.write_bytes(b"fake-mp3")
+
+    staged = merge_and_publish_show_rss(
+        base_dir=tmp_path,
+        show_id_hint="daily_news",
+        episode_guid="daily-news-2026-12-02",
+        title="Daily Brief — 2026-12-02",
+        description="Daily Morning Brief for 2026-12-02",
+        pub_date=datetime(2026, 12, 2, 0, 45, tzinfo=timezone.utc),
+        media_url="https://archive.org/download/daily-morning-brief-podcast/2026-12-02.mp3",
+        audio_path=mp3,
+    )
+    assert staged is not None
+    assert staged.name == "morning-briefing.xml"
+    assert "Daily Brief — 2026-12-02" in staged.read_text(encoding="utf-8")
+
+
+def test_push_github_pages_uses_contents_api(tmp_path: Path, monkeypatch):
+    import base64
+    from src.publisher.github_pages import push_github_pages
+    from src.shows import ShowDefinition
+
+    monkeypatch.setenv("GITHUB_PAGES_AUTO_PUSH", "true")
+    monkeypatch.setenv("GITHUB_TOKEN", "ghp_testtoken")
+    monkeypatch.setenv("GITHUB_PAGES_REPO", "owner/repo")
+    monkeypatch.setenv("GITHUB_PAGES_BRANCH", "master")
+
+    docs_dir = tmp_path / "docs" / "podcasts"
+    docs_dir.mkdir(parents=True)
+    feed = docs_dir / "against-the-grain.xml"
+    feed.write_bytes(b"<rss>new</rss>")
+
+    show = ShowDefinition(
+        id="against-the-grain",
+        name="Against the Grain",
+        archive_identifier="against-the-grain-podcast",
+        feed_filename="against-the-grain.xml",
+        title="Against The Grain",
+        description="Debate",
+        language="en",
+        author="Mochiron Desu",
+        owner_email="test@example.com",
+        category="Education",
+    )
+
+    get_resp = MagicMock(
+        status_code=200,
+        json=lambda: {
+            "content": base64.b64encode(b"<rss>old</rss>").decode("ascii"),
+            "sha": "oldsha123",
+        },
+    )
+    put_resp = MagicMock(status_code=200)
+    monkeypatch.setattr("src.publisher.github_pages.httpx.get", MagicMock(return_value=get_resp))
+    put_mock = MagicMock(return_value=put_resp)
+    monkeypatch.setattr("src.publisher.github_pages.httpx.put", put_mock)
+
+    assert push_github_pages(tmp_path, show) is True
+    put_mock.assert_called_once()
+    assert put_mock.call_args.kwargs["json"]["sha"] == "oldsha123"
+    assert put_mock.call_args.kwargs["json"]["branch"] == "master"

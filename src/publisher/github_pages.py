@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import logging
 import os
 import shutil
@@ -11,6 +12,7 @@ from email.utils import parsedate_to_datetime
 from pathlib import Path
 
 import feedparser
+import httpx
 
 from ..shows import ShowDefinition, load_shows_registry, resolve_show_paths
 from ..utils import atomic_write_bytes, ensure_dir
@@ -49,6 +51,69 @@ def stage_show_for_github_pages(
     return target_feed
 
 
+def _github_api_config() -> tuple[str, str, str] | None:
+    """Return (token, repo, branch) for GitHub Contents API if a token is configured."""
+    token = (os.getenv("GITHUB_TOKEN") or os.getenv("GH_TOKEN") or "").strip()
+    if not token:
+        return None
+    repo = os.getenv("GITHUB_PAGES_REPO", "mochiron-desu/daily-new-podcast").strip()
+    branch = os.getenv("GITHUB_PAGES_BRANCH", "master").strip()
+    return token, repo, branch
+
+
+def _fetch_remote_feed_bytes(repo: str, branch: str, repo_path: str, token: str) -> tuple[bytes | None, str | None]:
+    """Fetch current file bytes and blob SHA from GitHub Contents API."""
+    url = f"https://api.github.com/repos/{repo}/contents/{repo_path}"
+    headers = {
+        "Authorization": f"Bearer {token}",
+        "Accept": "application/vnd.github+json",
+        "X-GitHub-Api-Version": "2022-11-28",
+    }
+    resp = httpx.get(url, headers=headers, params={"ref": branch}, timeout=20.0)
+    if resp.status_code == 404:
+        return None, None
+    resp.raise_for_status()
+    data = resp.json()
+    content_b64 = data.get("content", "")
+    raw = base64.b64decode(content_b64) if content_b64 else None
+    return raw, data.get("sha")
+
+
+def _push_file_via_github_api(
+    *,
+    repo: str,
+    branch: str,
+    repo_path: str,
+    content_bytes: bytes,
+    commit_message: str,
+    token: str,
+) -> bool:
+    """Create or update a file on GitHub via the Contents API (no local .git required)."""
+    existing_bytes, sha = _fetch_remote_feed_bytes(repo, branch, repo_path, token)
+    if existing_bytes == content_bytes:
+        logger.info("No remote RSS changes to push for %s.", repo_path)
+        return False
+
+    url = f"https://api.github.com/repos/{repo}/contents/{repo_path}"
+    headers = {
+        "Authorization": f"Bearer {token}",
+        "Accept": "application/vnd.github+json",
+        "X-GitHub-Api-Version": "2022-11-28",
+    }
+    payload: dict[str, str] = {
+        "message": commit_message,
+        "content": base64.b64encode(content_bytes).decode("ascii"),
+        "branch": branch,
+    }
+    if sha:
+        payload["sha"] = sha
+
+    resp = httpx.put(url, headers=headers, json=payload, timeout=30.0)
+    resp.raise_for_status()
+    logger.info("Pushed %s to GitHub (%s@%s) via Contents API.", repo_path, repo, branch)
+    return True
+
+
 def push_github_pages(
     base_dir: Path,
     show: ShowDefinition,
@@ -63,6 +128,27 @@ def push_github_pages(
 
     docs_podcasts = f"{docs_dir_name}/podcasts"
     msg = commit_message or f"chore(rss): update {show.id} podcast feed"
+
+    gh_cfg = _github_api_config()
+    if gh_cfg is not None:
+        token, repo, branch = gh_cfg
+        target_feed = base_dir / docs_podcasts / show.feed_filename
+        if not target_feed.is_file():
+            logger.warning("Staged feed missing at %s; cannot push.", target_feed)
+            return False
+        return _push_file_via_github_api(
+            repo=repo,
+            branch=branch,
+            repo_path=f"{docs_podcasts}/{show.feed_filename}",
+            content_bytes=target_feed.read_bytes(),
+            commit_message=msg,
+            token=token,
+        )
+
+    if not (base_dir / ".git").exists():
+        logger.warning("No .git directory and no GITHUB_TOKEN configured; cannot auto-push %s.", show.id)
+        return False
+
     subprocess.run(["git", "add", docs_podcasts], cwd=str(base_dir), check=True)
     diff = subprocess.run(["git", "diff", "--cached", "--quiet"], cwd=str(base_dir))
     if diff.returncode == 0:
@@ -142,13 +228,26 @@ def merge_and_publish_show_rss(
     pages_base, shows = load_shows_registry(base_dir, registry_path)
     normalized = show_id_hint.replace("_", "-").strip()
     show = shows.get(show_id_hint) or shows.get(normalized)
-    if show is None and normalized in {"daily-news-podcast", "default"}:
+    if show is None and normalized in {"daily-news", "daily-news-podcast", "default"}:
         show = shows.get("morning-briefing")
     if show is None:
         logger.warning("Show '%s' not found in shows.json; skipping RSS feed update.", show_id_hint)
         return None
 
     docs_feed = base_dir / "docs" / "podcasts" / show.feed_filename
+    gh_cfg = _github_api_config()
+    if gh_cfg is not None:
+        try:
+            token, repo, branch = gh_cfg
+            remote_bytes, _ = _fetch_remote_feed_bytes(
+                repo, branch, f"docs/podcasts/{show.feed_filename}", token
+            )
+            if remote_bytes:
+                ensure_dir(docs_feed.parent)
+                atomic_write_bytes(docs_feed, remote_bytes)
+        except Exception as exc:
+            logger.warning("Could not fetch remote RSS feed before merge (%s); using local copy.", exc)
+
     existing = _parse_existing_rss_episodes(docs_feed)
     by_guid = {ep.guid: ep for ep in existing}
 
