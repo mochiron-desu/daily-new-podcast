@@ -26,5 +26,5 @@ RUN mkdir -p /app/storage/dossiers /app/storage/prompts /app/storage/episodes /a
 
 EXPOSE 8787
 
-CMD ["python", "-m", "src.cli", "run-once"]
+CMD ["opentelemetry-instrument", "python", "-m", "src.cli", "run-once"]
 
