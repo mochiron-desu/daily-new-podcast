@@ -4,8 +4,8 @@
 
 # Autonomous Daily News Podcast Pipeline
 
-**An autonomous, stateful morning news briefing pipeline powered by Google NotebookLM, Podbean, and FFmpeg.**  
-Engineered for **Railway primary cloud execution** with **automatic local machine failover** (Linux & Windows) and zero external database costs.
+**An autonomous, multi-show podcast pipeline powered by Google NotebookLM, FFmpeg, Groq Whisper, Internet Archive, and GitHub Pages.**  
+Engineered for **Railway Free Tier execution** (`sleepApplication` cron services) with **automatic local machine failover** (Linux & Windows) and zero external database costs.
 
 [![Python](https://img.shields.io/badge/Python-3.11+-3776AB?style=flat-square&logo=python&logoColor=white)](https://python.org)
 [![FastAPI](https://img.shields.io/badge/FastAPI-0.115+-009688?style=flat-square&logo=fastapi&logoColor=white)](https://fastapi.tiangolo.com)
@@ -21,19 +21,23 @@ Engineered for **Railway primary cloud execution** with **automatic local machin
 
 ## Overview
 
-The **Daily News Podcast Pipeline** generates, masters, and syndicates a dynamic two-host conversational news briefing every morning without manual intervention.
+The **Autonomous Podcast Pipeline** generates, masters, transcribes, and syndicates two daily shows without manual intervention:
+1. **Daily News Bites (`morning-briefing`)**: A two-host morning briefing covering Indian National, Regional, International, Sports, and Tech news, plus a Sunday **"Week in Review"** synthesis edition.
+2. **Against The Grain (`against-the-grain`)**: A daily philosophical & policy debate show drawn from curated YAML topics and 1000-Word Philosophy.
 
-Unlike typical scrapers or repetitive summaries, it maintains **contextual continuity** across episodes—tracking developing stories over time so that today's briefing naturally builds on what was reported yesterday instead of reciting stale facts.
+Unlike typical RSS scrapers or repetitive summaries, the news pipeline maintains **contextual continuity** across episodes, tracking developing story arcs over 7-day windows and enriching top clusters with full-article prose before generating the research dossier.
 
 ### Key Highlights
 
-- **Contextual Memory & Story Arcs**: Uses a local SQLite store to maintain running narratives across 7-day windows. Today's prompt explicitly highlights evolving updates ("*Following up on yesterday's lead...*").
-- **Ephemeral NotebookLM Workspaces**: Spawns clean, isolated Google NotebookLM workspaces to generate deep-dive Audio Overviews, downloads the output, and tears down the notebook immediately to keep Google storage clutter-free.
-- **Broadcast-Grade Audio Mastering**: Normalizes loudness to standard podcast levels (`-16 LUFS`), stitches custom intro/outro jingles, and tags ID3 metadata automatically with FFmpeg.
-- **Hybrid Cloud + Edge Failover**: Runs on Railway on a scheduled cron. If Railway encounters datacenter rate-limits or cookie expiration, standby local machines (Linux `systemd` or Windows Task Scheduler) automatically detect the gap and complete the episode.
-- **Zero Cloud Database Fees**: Eliminates external database bills by keeping state in local SQLite files and syncing delta snapshots over authenticated JSON REST endpoints (`/api/state/*`).
-- **Headless Podcast Syndication**: Programmatically uploads finalized audio and metadata to Podbean via REST API, immediately propagating through RSS to Spotify and Apple Podcasts.
-- **Real-Time Telegram Alerts**: Best-effort async notifications detailing harvest metrics, generation status, and audio mastering stages.
+- **Multi-Show Registry**: Configured via [`shows.json`](shows.json), [`config.yaml`](config.yaml), and [`configs/against_the_grain.yaml`](configs/against_the_grain.yaml).
+- **Full-Article Extraction**: Concurrently extracts full article prose (JSON-LD `articleBody` and `<article>`/`<p>` parsing using Python stdlib) for top clustered stories before building the PDF dossier.
+- **Contextual Memory & Weekly Synthesis**: Uses local SQLite to maintain 7-day developing story arcs and auto-generates a Sunday **"Week in Review"** synthesis episode (`weekly_synthesis_day: "sunday"` or `--weekly`).
+- **Ephemeral NotebookLM Workspaces**: Spawns clean, isolated Google NotebookLM workspaces to generate Audio Overviews, downloads the output, and deletes the notebook immediately.
+- **Zero-CPU WebVTT Transcripts**: Best-effort Groq Whisper (`whisper-large-v3-turbo`) transcription with automatic `16 kHz` mono downsampling for files over `18 MB`, published as `.vtt` files with Podcasting 2.0 `<podcast:transcript>` RSS tags.
+- **Broadcast-Grade Audio Mastering**: Normalizes loudness to `-16 LUFS`, stitches custom intro/outro jingles, and tags ID3 metadata automatically with FFmpeg.
+- **Internet Archive + GitHub Pages Syndication**: Uploads mastered MP3s to Internet Archive and publishes Spotify-compliant RSS feeds, Markdown dossiers, and WebVTT transcripts to `docs/` in a single atomic GitHub commit (Podbean and local RSS are also supported).
+- **Proactive Auth & Telegram Alerts**: Night-before (`22:00` IST) cookie TTL & live RPC auth check (`auth-check`) warns on Telegram before morning runs fail, alongside stage notifications and optional MP3/PDF delivery.
+- **Hybrid Cloud + Edge Failover**: Runs on Railway Free Tier cron jobs (`06:00` & `13:00` IST) with automatic standby local failover (Linux `systemd` or Windows Task Scheduler) and SQLite state sync (`/api/state/*`).
 
 ---
 
@@ -42,30 +46,30 @@ Unlike typical scrapers or repetitive summaries, it maintains **contextual conti
 ```mermaid
 flowchart TD
     subgraph Ingestion["1. Ingestion & Context"]
-        Cron["Scheduled Trigger (06:00 IST)"] --> Harvester["News Harvester (Curated Feeds)"]
-        Harvester --> SQLite["Local SQLite Store (Story Arcs)"]
-        SQLite --> Context["Context Engine (Dossier PDF + Prompt)"]
+        Cron["Scheduled Trigger (06:00 / 13:00 IST)"] --> Harvester["News Harvester + Full-Article Extractor / Topic Engine"]
+        Harvester --> SQLite["Local SQLite Store (Story Arcs & History)"]
+        SQLite --> Context["Context Engine (Daily or Weekly Dossier PDF + Prompt)"]
     end
 
     subgraph Generation["2. Ephemeral Audio Generation"]
         Context --> NLMCreate["Create Ephemeral NotebookLM Workspace"]
         NLMCreate --> NLMUpload["Ingest PDF Research Dossier"]
-        NLMUpload --> NLMGen["Synthesize Conversational Deep-Dive"]
+        NLMUpload --> NLMGen["Synthesize Conversational Audio Overview"]
         NLMGen --> NLMDownload["Download Audio (.m4a)"]
         NLMDownload --> NLMClean["Delete Notebook (Zero Clutter)"]
     end
 
-    subgraph Mastering["3. Audio Post-Processing"]
-        NLMDownload --> FFmpeg["FFmpeg Loudness Normalization (-16 LUFS)"]
-        FFmpeg --> Jingles["Stitch Intro & Outro Jingles + Metadata"]
-        Jingles --> StateUpdate["Update Story Arcs in SQLite"]
+    subgraph Mastering["3. Audio Mastering & Transcription"]
+        NLMDownload --> FFmpeg["FFmpeg Loudness Normalization (-16 LUFS) + Jingles"]
+        FFmpeg --> Groq["Optional Groq Whisper VTT Transcript"]
+        FFmpeg --> StateUpdate["Update Story Arcs / Topic History in SQLite"]
     end
 
     subgraph Syndication["4. Distribution & Delivery"]
-        Jingles --> Podbean["Publish to Podbean REST API"]
-        Podbean --> RSS["Update Public feed.xml"]
-        RSS --> Spotify["Spotify / Apple Podcasts Ingestion"]
-        Jingles --> Telegram["Optional Telegram Notification"]
+        FFmpeg --> IA["Upload MP3 to Internet Archive"]
+        IA --> GHPages["Push RSS + Dossier + VTT to GitHub Pages (docs/)"]
+        GHPages --> Spotify["Spotify / Apple Podcasts Ingestion"]
+        FFmpeg --> Telegram["Telegram Notifications & Artifacts"]
     end
 ```
 
@@ -152,22 +156,24 @@ Railway runs the primary cron schedule and hosts the health/state API.
    ```bash
    base64 -w 0 ~/.notebooklm/profiles/default/storage_state.json
    ```
-4. **Set Railway Service Variables**:
+4. **Set Railway Service & Shared Variables**:
 
-| Variable | Description | Example / Recommended |
-|---|---|---|
-| `NODE_ROLE` | Primary coordinator | `primary` |
-| `NODE_ID` | Node identifier | `railway-primary` |
-| `NODE_PRIORITY` | Leader election priority | `0` |
-| `API_TOKEN` | Bearer token for peer API state endpoints | `<long-random-secret>` |
-| `STORAGE_DIR` | Mounted volume storage path | `/app/storage` |
-| `TIMEZONE` | Schedule timezone | `Asia/Kolkata` |
-| `PRIMARY_RUN_TIME` | Daily episode generation time | `06:00` |
-| `NOTEBOOKLM_AUTH_B64` | Base64-encoded session state | `<base64-string>` |
-| `NOTEBOOKLM_STORAGE_PATH` | Path to save refreshed cookies | `/app/storage/notebooklm_storage_state.json` |
-| `PUBLISHER_BACKEND` | Podcast syndication backend | `podbean` |
-| `PODBEAN_CLIENT_ID` | Podbean API client ID | `<podbean-client-id>` |
-| `PODBEAN_CLIENT_SECRET` | Podbean API client secret | `<podbean-client-secret>` |
+Common credentials (`GROQ_API_KEY`, `NOTEBOOKLM_AUTH_B64`, `IA_ACCESS_KEY_ID`, `IA_SECRET_ACCESS_KEY`, `GITHUB_TOKEN`, `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID`, `API_TOKEN`, etc.) are stored in **Railway Shared Variables** (`production` environment) and referenced as `${{shared.<VAR_NAME>}}` by both services:
+
+| Variable | Scope | Description | Example / Recommended |
+|---|---|---|---|
+| `NODE_ROLE` | Shared | Primary coordinator | `primary` |
+| `NODE_ID` | Per-Service | Unique node identifier | `railway-primary` / `railway-against-the-grain` |
+| `PRIMARY_RUN_TIME` | Per-Service | Daily episode generation time | `06:00` / `13:00` |
+| `IA_IDENTIFIER` | Per-Service | Internet Archive item ID | `daily-morning-brief-podcast` |
+| `TIMEZONE` | Shared | Schedule timezone | `Asia/Kolkata` |
+| `STORAGE_DIR` | Shared | Mounted volume storage path | `/app/storage` |
+| `NOTEBOOKLM_AUTH_B64` | Shared | Base64-encoded session state | `<base64-string>` |
+| `NOTEBOOKLM_STORAGE_PATH` | Shared | Path to save refreshed cookies | `/app/storage/notebooklm_storage_state.json` |
+| `PUBLISHER_BACKEND` | Shared | Podcast syndication backend | `internet_archive` |
+| `GITHUB_TOKEN` | Shared | Token for atomic `docs/` commits | `<github-pat>` |
+| `GITHUB_PAGES_AUTO_PUSH` | Shared | Push RSS/dossier/VTT to GitHub Pages | `true` |
+| `GROQ_API_KEY` | Shared | Optional free-tier Whisper VTT key | `gsk_...` |
 
 Railway monitors service health via the `GET /health` endpoint configured in `railway.toml`.
 
@@ -214,12 +220,14 @@ powershell -ExecutionPolicy Bypass -File .\scripts\install_windows_task.ps1 -Wit
 
 | Command | Purpose |
 |---|---|
-| `python -m src.cli doctor [--live]` | Validates `ffmpeg`, NotebookLM auth, Podbean credentials, and node connectivity. |
-| `python -m src.cli run-once [--dry-run]` | Executes the full podcast pipeline for today immediately. |
+| `python -m src.cli doctor [--live]` | Validates `ffmpeg`, NotebookLM auth & cookie TTL, publisher, Telegram, Groq transcription, and node connectivity. |
+| `python -m src.cli auth-check [--notify-ok] [--offline]` | Proactively checks NotebookLM cookie TTL & live RPC, alerting Telegram if expiring or invalid. |
+| `python -m src.cli run-once [--show <id>] [--weekly\|--no-weekly] [--dry-run]` | Executes the podcast pipeline for today immediately (supports Sunday Weekly Synthesis override). |
 | `python -m src.cli failover-check [--force]` | Queries Railway / peer nodes and executes locally if the primary missed its window. |
 | `python -m src.cli sync-state` | Fetches and merges `story_arcs` and `episodes` from primary or peer nodes. |
 | `python -m src.cli status` | Displays JSON status of today's run, storage usage, and active story arcs. |
-| `python -m src.cli serve` | Runs the FastAPI server with scheduled runner and peer synchronization endpoints. |
+| `python -m src.cli serve` | Runs the FastAPI server with scheduled runner, `22:00` auth checks, and peer sync endpoints. |
+| `python -m src.cli topic-bank <fetch\|list\|simulate>` | Fetches, inspects, or simulates zero-reuse rotation for *Against The Grain* debate topics. |
 
 ---
 
@@ -227,10 +235,12 @@ powershell -ExecutionPolicy Bypass -File .\scripts\install_windows_task.ps1 -Wit
 
 Customizable settings in [`config.yaml`](config.yaml):
 
-- **Feeds & Weights**: Curated RSS sources categorized by National, Business, World, and Tech with individual priority weightings.
+- **Feeds & Weights**: Curated RSS sources categorized by National, Regional, International, Sports, and Tech with individual priority weightings.
+- **Full-Article Extraction**: `enrich_top_clusters` (`12`) and `article_max_chars` (`1800`) enrich top stories with full article prose.
+- **Weekly Synthesis**: `weekly_synthesis_day: "sunday"` builds a 7-day "Week in Review" synthesis episode using `weekly_audio_length: "long"`.
 - **Story Arcs & Clustering**: Adjustable similarity thresholds (`cluster_similarity_threshold: 0.22`) and stale arc retention limits (`stale_arc_days: 7`).
+- **Proactive Auth Check**: `auth_check_time: "22:00"` and `auth_warn_hours: 48` control evening cookie expiration warnings.
 - **Audio Styling**: Selectable formats (`deep-dive`, `brief`, `critique`, `debate`), target LUFS (`-16.0`), and intro/outro jingle paths.
-- **Telegram Notifications**: Optional bot token and chat ID to receive real-time status alerts.
 
 ---
 
