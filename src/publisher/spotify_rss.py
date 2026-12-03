@@ -16,7 +16,9 @@ from ..shows import ShowDefinition
 logger = logging.getLogger(__name__)
 
 _ITUNES_NS = "http://www.itunes.com/dtds/podcast-1.0.dtd"
+_PODCAST_NS = "https://podcastindex.org/namespace/1.0"
 ET.register_namespace("itunes", _ITUNES_NS)
+ET.register_namespace("podcast", _PODCAST_NS)
 
 
 @dataclass(frozen=True)
@@ -32,6 +34,7 @@ class RssEpisodeInput:
     duration_seconds: int = 0
     explicit: bool = False
     episode_type: str = "full"
+    transcript_url: str = ""
 
 
 def get_mp3_duration_seconds(path: Path) -> int:
@@ -107,5 +110,15 @@ def build_spotify_rss_xml(
         ET.SubElement(item, f"{{{_ITUNES_NS}}}duration").text = format_itunes_duration(ep.duration_seconds)
         ET.SubElement(item, f"{{{_ITUNES_NS}}}explicit").text = "true" if ep.explicit else "false"
         ET.SubElement(item, f"{{{_ITUNES_NS}}}episodeType").text = ep.episode_type or "full"
+        if ep.transcript_url:
+            ET.SubElement(
+                item,
+                f"{{{_PODCAST_NS}}}transcript",
+                {
+                    "url": ep.transcript_url,
+                    "type": "text/vtt",
+                    "language": show.language or "en",
+                },
+            )
 
     return ET.tostring(rss, encoding="utf-8", xml_declaration=True)

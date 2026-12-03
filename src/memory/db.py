@@ -201,6 +201,61 @@ class StateDB:
             ).fetchall()
         return [self._row_to_arc(r) for r in rows]
 
+    def get_arcs_since(self, since_date: date | str) -> list[StoryArcRecord]:
+        """Return story arcs updated on or after since_date, prioritizing multi-day trajectories."""
+        cutoff_str = since_date.isoformat() if isinstance(since_date, date) else since_date
+        with self._connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT topic_slug, title, first_reported_date, last_updated_date,
+                       current_status, cumulative_summary, open_questions,
+                       updated_at, source_node
+                FROM story_arcs
+                WHERE last_updated_date >= ?
+                ORDER BY (last_updated_date > first_reported_date) DESC,
+                         LENGTH(cumulative_summary) DESC,
+                         last_updated_date DESC,
+                         id DESC
+                """,
+                (cutoff_str,),
+            ).fetchall()
+        return [self._row_to_arc(r) for r in rows]
+
+    def get_episodes_since(
+        self,
+        since_date: date | str,
+        before_date: date | str | None = None,
+    ) -> list[EpisodeRecord]:
+        """Return published episodes within [since_date, before_date) ordered chronologically."""
+        start_str = since_date.isoformat() if isinstance(since_date, date) else since_date
+        with self._connect() as conn:
+            if before_date is not None:
+                end_str = before_date.isoformat() if isinstance(before_date, date) else before_date
+                rows = conn.execute(
+                    """
+                    SELECT episode_date, title, audio_path, remote_media_url, status,
+                           summary_text, topics_covered_json, error_message, error_kind,
+                           source_node, updated_at
+                    FROM episodes
+                    WHERE status = 'published' AND episode_date >= ? AND episode_date < ?
+                    ORDER BY episode_date ASC
+                    """,
+                    (start_str, end_str),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    """
+                    SELECT episode_date, title, audio_path, remote_media_url, status,
+                           summary_text, topics_covered_json, error_message, error_kind,
+                           source_node, updated_at
+                    FROM episodes
+                    WHERE status = 'published' AND episode_date >= ?
+                    ORDER BY episode_date ASC
+                    """,
+                    (start_str,),
+                ).fetchall()
+        return [self._row_to_episode(r) for r in rows]
+
     def get_episode_by_date(self, episode_date: date | str) -> EpisodeRecord | None:
         date_str = episode_date.isoformat() if isinstance(episode_date, date) else episode_date
         with self._connect() as conn:

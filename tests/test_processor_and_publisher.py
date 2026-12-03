@@ -184,3 +184,102 @@ async def test_local_rss_publisher_creates_feed_xml(tmp_path: Path, monkeypatch:
     assert "<enclosure" in xml_text
     assert "Daily Brief — 2026-11-10" in xml_text
 
+
+async def test_groq_whisper_vtt_transcription_and_rss_roundtrip(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from datetime import datetime, timezone
+    from src.config import TranscriptionConfig
+    from src.processor import transcribe_audio_to_vtt
+    from src.publisher.github_pages import _parse_existing_rss_episodes
+    from src.publisher.spotify_rss import RssEpisodeInput, build_spotify_rss_xml
+    from src.shows import ShowDefinition
+
+    mp3_file = tmp_path / "ep.mp3"
+    mp3_file.write_bytes(b"ID3" + b"\x00" * 1024)
+    vtt_out = tmp_path / "transcripts" / "2026-12-03.vtt"
+
+    # Disabled when api_key is empty
+    assert (
+        await transcribe_audio_to_vtt(
+            audio_path=mp3_file, output_vtt_path=vtt_out, cfg=TranscriptionConfig(api_key="")
+        )
+        is None
+    )
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/audio/transcriptions"):
+            assert request.headers.get("Authorization") == "Bearer groq-test-key"
+            return httpx.Response(
+                200,
+                json={
+                    "text": "Good morning India. Let us unpack today's briefing.",
+                    "segments": [
+                        {"start": 0.0, "end": 2.45, "text": "Good morning India."},
+                        {"start": 2.45, "end": 5.8, "text": "Let us unpack today's briefing."},
+                    ],
+                },
+            )
+        return httpx.Response(500)
+
+    orig_client = httpx.AsyncClient
+    monkeypatch.setattr(
+        httpx,
+        "AsyncClient",
+        lambda *args, **kwargs: orig_client(transport=httpx.MockTransport(handler), *args, **kwargs),
+    )
+
+    result_vtt = await transcribe_audio_to_vtt(
+        audio_path=mp3_file,
+        output_vtt_path=vtt_out,
+        cfg=TranscriptionConfig(api_key="groq-test-key"),
+    )
+    assert result_vtt == vtt_out
+    vtt_body = vtt_out.read_text(encoding="utf-8")
+    assert vtt_body.startswith("WEBVTT\n")
+    assert "00:00:00.000 --> 00:00:02.450" in vtt_body
+    assert "Good morning India." in vtt_body
+
+    # Verify Podcasting 2.0 <podcast:transcript> RSS emission and round-trip preservation
+    show = ShowDefinition(
+        id="morning-briefing",
+        name="Daily Morning Brief",
+        archive_identifier="daily-morning-brief-podcast",
+        feed_filename="morning-briefing.xml",
+        title="Daily News Bites",
+        description="Daily briefing.",
+        language="en",
+        author="Mochiron Desu",
+        owner_email="suraj@podcaster.org",
+        category="News",
+        explicit=False,
+        itunes_type="episodic",
+    )
+    tr_url = "https://mochiron-desu.github.io/daily-new-podcast/transcripts/morning-briefing/2026-12-03.vtt"
+    xml_bytes = build_spotify_rss_xml(
+        show,
+        [
+            RssEpisodeInput(
+                guid="morning-briefing-2026-12-03",
+                title="Daily Brief - 2026-12-03",
+                description="Show notes",
+                pub_date=datetime(2026, 12, 3, 6, 0, tzinfo=timezone.utc),
+                media_url="https://archive.org/download/daily-morning-brief-podcast/2026-12-03.mp3",
+                size_bytes=2048,
+                duration_seconds=600,
+                transcript_url=tr_url,
+            )
+        ],
+        feed_base_url="https://mochiron-desu.github.io/daily-new-podcast",
+    )
+    xml_str = xml_bytes.decode("utf-8")
+    assert 'podcast:transcript' in xml_str
+    assert tr_url in xml_str
+
+    feed_file = tmp_path / "feed.xml"
+    feed_file.write_bytes(xml_bytes)
+    parsed_eps = _parse_existing_rss_episodes(feed_file)
+    assert len(parsed_eps) == 1
+    assert parsed_eps[0].transcript_url == tr_url
+
+

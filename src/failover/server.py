@@ -19,6 +19,7 @@ from pydantic import BaseModel
 from ..config import AppConfig
 from ..memory import StateDB
 from ..pipeline import prune_storage_artifacts, run_daily_pipeline
+from ..producer import run_proactive_auth_check
 from ..publisher import build_publisher
 from ..utils import now_in_timezone
 from .coordinator import (
@@ -81,8 +82,9 @@ def _make_auth_dependency(cfg: AppConfig):
 
 
 async def _scheduler_loop(app: FastAPI, cfg: AppConfig, db: StateDB) -> None:
-    """Background loop for primary daily run or standby fallback polling."""
+    """Background loop for primary daily run, proactive auth checks, or standby fallback polling."""
     attempted_dates: set[str] = set()
+    attempted_auth_dates: set[str] = set()
     last_sync_ts = 0.0
 
     while True:
@@ -92,6 +94,16 @@ async def _scheduler_loop(app: FastAPI, cfg: AppConfig, db: StateDB) -> None:
             today_str = today.isoformat()
             hour, minute = cfg.schedule.primary_hour_minute
             scheduled_dt = now_local.replace(hour=hour, minute=minute, second=0, microsecond=0)
+
+            auth_hm = cfg.schedule.auth_check_hour_minute
+            if auth_hm is not None and today_str not in attempted_auth_dates:
+                auth_dt = now_local.replace(
+                    hour=auth_hm[0], minute=auth_hm[1], second=0, microsecond=0
+                )
+                if now_local >= auth_dt:
+                    attempted_auth_dates.add(today_str)
+                    logger.info("Scheduled proactive NotebookLM auth check triggered for %s", today_str)
+                    await run_proactive_auth_check(cfg)
 
             if cfg.failover.node_role == "primary":
                 if now_local >= scheduled_dt and today_str not in attempted_dates:
@@ -221,6 +233,20 @@ def create_app(
             "node_priority": cfg.failover.node_priority,
             "episode": asdict(ep) if ep else None,
             "lock": asdict(lock) if lock else None,
+        }
+
+    @app.get("/api/auth/check", dependencies=[Depends(verify_auth)])
+    async def check_auth(
+        live: bool = Query(default=True),
+        notify_ok: bool = Query(default=False),
+    ) -> dict[str, Any]:
+        res = await run_proactive_auth_check(cfg, notify_on_ok=notify_ok, verify_live=live)
+        return {
+            "ok": res.ok,
+            "mode": res.mode,
+            "detail": res.detail,
+            "expiring_soon": res.expiring_soon,
+            "hours_remaining": res.hours_remaining,
         }
 
     @app.get("/api/state/export", dependencies=[Depends(verify_auth)])

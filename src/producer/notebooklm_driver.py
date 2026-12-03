@@ -9,16 +9,22 @@ import json
 import logging
 import os
 import sys
+import time
 from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from notebooklm import AuthError, AuthExtractionError, NotebookLMClient
 from notebooklm.exceptions import ConfigurationError
 from notebooklm.types import AudioFormat, AudioLength
 
 from ..config import NotebookLMConfig, PodcastConfig
-from ..utils import atomic_write_text, ensure_dir
+from ..notifications import TelegramNotifier
+from ..utils import atomic_write_text, ensure_dir, now_in_timezone
+
+if TYPE_CHECKING:
+    from ..config import AppConfig
 
 logger = logging.getLogger(__name__)
 
@@ -45,12 +51,70 @@ class NotebookLMGenerationError(RuntimeError):
     """Raised when NotebookLM source upload or audio generation fails."""
 
 
+_CRITICAL_AUTH_COOKIES = frozenset(
+    {
+        "SID",
+        "HSID",
+        "SSID",
+        "APISID",
+        "SAPISID",
+        "__Secure-1PSID",
+        "__Secure-3PSID",
+    }
+)
+
+
 @dataclass(frozen=True)
 class AuthCheckResult:
     ok: bool
     mode: str
     detail: str
     storage_path: Path | None = None
+    expiring_soon: bool = False
+    hours_remaining: float | None = None
+
+
+def _inspect_cookie_expiry_hours(
+    storage_path: Path | None,
+    now_ts: float | None = None,
+) -> tuple[float | None, bool]:
+    """Return (min_hours_remaining, has_master_token) for critical Google auth cookies."""
+    has_master = bool(storage_path and storage_path.with_name("master_token.json").is_file())
+    raw_json = ""
+    if storage_path is not None and storage_path.is_file():
+        with contextlib.suppress(OSError):
+            raw_json = storage_path.read_text(encoding="utf-8")
+    elif os.environ.get("NOTEBOOKLM_AUTH_JSON"):
+        raw_json = os.environ["NOTEBOOKLM_AUTH_JSON"]
+
+    if not raw_json:
+        return None, has_master
+
+    try:
+        parsed = json.loads(raw_json)
+    except Exception:
+        return None, has_master
+
+    cookies = parsed.get("cookies") if isinstance(parsed, dict) else None
+    if not isinstance(cookies, list):
+        return None, has_master
+
+    ref_now = now_ts if now_ts is not None else time.time()
+    remaining: list[float] = []
+    for cookie in cookies:
+        if not isinstance(cookie, dict):
+            continue
+        name = str(cookie.get("name") or "")
+        domain = str(cookie.get("domain") or "").lower()
+        expires = cookie.get("expires")
+        if name not in _CRITICAL_AUTH_COOKIES or "google." not in domain:
+            continue
+        if isinstance(expires, (int, float)) and expires > 0:
+            remaining.append((float(expires) - ref_now) / 3600.0)
+
+    if not remaining:
+        return None, has_master
+    return min(remaining), has_master
 
 
 def _decode_auth_payload(cfg: NotebookLMConfig) -> str | None:
@@ -185,8 +249,9 @@ async def check_notebooklm_auth(
     storage_root: Path,
     prefer_writable_seed: bool = False,
     verify_live: bool = False,
+    warn_hours: int = 48,
 ) -> AuthCheckResult:
-    """Validate local/env NotebookLM credentials and optionally probe notebooks.list()."""
+    """Validate local/env NotebookLM credentials, cookie TTL, and optionally probe notebooks.list()."""
     try:
         resolved = resolve_notebooklm_storage(
             cfg,
@@ -197,8 +262,35 @@ async def check_notebooklm_auth(
         return AuthCheckResult(ok=False, mode="unconfigured", detail=str(exc))
 
     mode = f"file:{resolved}" if resolved is not None else "env:NOTEBOOKLM_AUTH_JSON"
+    hours_left, has_master = _inspect_cookie_expiry_hours(resolved)
+    expiring_soon = bool(
+        not has_master and hours_left is not None and 0 < hours_left <= float(warn_hours)
+    )
+
+    if not has_master and hours_left is not None and hours_left <= 0:
+        return AuthCheckResult(
+            ok=False,
+            mode=mode,
+            detail=f"Critical Google auth cookie expired ({abs(hours_left):.1f}h ago)",
+            storage_path=resolved,
+            expiring_soon=True,
+            hours_remaining=round(hours_left, 2),
+        )
+
     if not verify_live:
-        return AuthCheckResult(ok=True, mode=mode, detail="Credentials present", storage_path=resolved)
+        ttl_note = (
+            f" (min cookie TTL: {hours_left:.1f}h)"
+            if hours_left is not None and not has_master
+            else ""
+        )
+        return AuthCheckResult(
+            ok=True,
+            mode=mode,
+            detail=f"Credentials present{ttl_note}",
+            storage_path=resolved,
+            expiring_soon=expiring_soon,
+            hours_remaining=round(hours_left, 2) if hours_left is not None else None,
+        )
 
     try:
         async with NotebookLMClient.from_storage(
@@ -206,16 +298,92 @@ async def check_notebooklm_auth(
             profile=cfg.profile,
         ) as client:
             notebooks = await client.notebooks.list()
+        ttl_note = (
+            f", min cookie TTL: {hours_left:.1f}h"
+            if hours_left is not None and not has_master
+            else ""
+        )
         return AuthCheckResult(
             ok=True,
             mode=mode,
-            detail=f"Authenticated ({len(notebooks)} notebook(s) visible)",
+            detail=f"Authenticated ({len(notebooks)} notebook(s) visible{ttl_note})",
             storage_path=resolved,
+            expiring_soon=expiring_soon,
+            hours_remaining=round(hours_left, 2) if hours_left is not None else None,
         )
     except (AuthError, AuthExtractionError, ConfigurationError, FileNotFoundError, ValueError) as exc:
-        return AuthCheckResult(ok=False, mode=mode, detail=f"Auth invalid: {exc}", storage_path=resolved)
+        return AuthCheckResult(
+            ok=False,
+            mode=mode,
+            detail=f"Auth invalid: {exc}",
+            storage_path=resolved,
+            expiring_soon=expiring_soon,
+            hours_remaining=round(hours_left, 2) if hours_left is not None else None,
+        )
     except Exception as exc:
-        return AuthCheckResult(ok=False, mode=mode, detail=f"Probe failed: {exc}", storage_path=resolved)
+        return AuthCheckResult(
+            ok=False,
+            mode=mode,
+            detail=f"Probe failed: {exc}",
+            storage_path=resolved,
+            expiring_soon=expiring_soon,
+            hours_remaining=round(hours_left, 2) if hours_left is not None else None,
+        )
+
+
+async def run_proactive_auth_check(
+    cfg: AppConfig,
+    notifier: TelegramNotifier | None = None,
+    *,
+    notify_on_ok: bool = False,
+    verify_live: bool = True,
+) -> AuthCheckResult:
+    """Probe NotebookLM auth ahead of scheduled runs and send Telegram warnings on failure/expiry."""
+    res = await check_notebooklm_auth(
+        cfg.notebooklm,
+        storage_root=cfg.storage.root,
+        prefer_writable_seed=(cfg.failover.node_role == "primary"),
+        verify_live=verify_live,
+        warn_hours=cfg.schedule.auth_warn_hours,
+    )
+    tg = notifier or TelegramNotifier(cfg.telegram)
+    if not tg.enabled:
+        return res
+
+    today = now_in_timezone(cfg.schedule.timezone).date()
+    node_id = cfg.failover.node_id
+
+    if not res.ok:
+        await tg.send_stage(
+            "NotebookLM Auth Check Failed",
+            f"Mode: `{res.mode}`\nReason: `{res.detail}`\n\n"
+            f"Action: Run `notebooklm login` and refresh `NOTEBOOKLM_AUTH_B64` before `{cfg.schedule.primary_run_time}`.",
+            status="failure",
+            episode_date=today,
+            node_id=node_id,
+            show_title=cfg.podcast.show_title,
+        )
+    elif res.expiring_soon:
+        hrs = f"{res.hours_remaining:.1f}h" if res.hours_remaining is not None else "soon"
+        await tg.send_stage(
+            "NotebookLM Cookies Expiring Soon",
+            f"Mode: `{res.mode}`\nRemaining TTL: `{hrs}` (`{res.detail}`)\n\n"
+            f"Action: Refresh `notebooklm login` / `NOTEBOOKLM_AUTH_B64` soon to prevent a morning failure.",
+            status="warning",
+            episode_date=today,
+            node_id=node_id,
+            show_title=cfg.podcast.show_title,
+        )
+    elif notify_on_ok:
+        await tg.send_stage(
+            "NotebookLM Auth Healthy",
+            f"Mode: `{res.mode}`\nStatus: `{res.detail}`",
+            status="success",
+            episode_date=today,
+            node_id=node_id,
+            show_title=cfg.podcast.show_title,
+        )
+    return res
 
 
 async def generate_ephemeral_audio(

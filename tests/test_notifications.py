@@ -156,3 +156,88 @@ async def test_telegram_notifier_send_audio_and_document(
     assert await notifier.send_audio(non_existent) is False
     assert await notifier.send_document(non_existent) is False
 
+
+async def test_proactive_notebooklm_auth_check_warns_and_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import time
+    from dataclasses import replace
+    from src.config import NotebookLMConfig, ScheduleConfig, load_config
+    from src.producer import run_proactive_auth_check
+
+    sent_messages: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/sendMessage"):
+            payload = json.loads(request.content.decode("utf-8"))
+            sent_messages.append(payload["text"])
+            return httpx.Response(200, json={"ok": True})
+        return httpx.Response(500)
+
+    transport = httpx.MockTransport(handler)
+    orig_client = httpx.AsyncClient
+    monkeypatch.setattr(
+        httpx,
+        "AsyncClient",
+        lambda *args, **kwargs: orig_client(transport=transport, *args, **kwargs),
+    )
+
+    monkeypatch.setenv("STORAGE_DIR", str(tmp_path / "storage"))
+    base_cfg = load_config(
+        base_dir=Path(__file__).resolve().parent.parent,
+        env_file=tmp_path / "empty.env",
+    )
+    tg = TelegramNotifier(
+        TelegramConfig(bot_token="123:XYZ", chat_id="555", source="env", notify_stages=False)
+    )
+
+    # 1. Cookie expiring in 12h (< 48h warn threshold) -> ok=True, expiring_soon=True, sends warning
+    soon_path = tmp_path / "soon_state.json"
+    soon_path.write_text(
+        json.dumps(
+            {
+                "cookies": [
+                    {
+                        "name": "SID",
+                        "domain": ".google.com",
+                        "expires": time.time() + (12 * 3600),
+                    }
+                ]
+            }
+        ),
+        encoding="utf-8",
+    )
+    cfg_soon = replace(
+        base_cfg,
+        notebooklm=NotebookLMConfig(storage_path=soon_path),
+        schedule=ScheduleConfig(auth_warn_hours=48),
+    )
+    res_soon = await run_proactive_auth_check(cfg_soon, notifier=tg, verify_live=False)
+    assert res_soon.ok is True
+    assert res_soon.expiring_soon is True
+    assert len(sent_messages) == 1
+    assert "Cookies Expiring Soon" in sent_messages[0]
+
+    # 2. Cookie already expired (-3h) -> ok=False, sends failure alert
+    exp_path = tmp_path / "expired_state.json"
+    exp_path.write_text(
+        json.dumps(
+            {
+                "cookies": [
+                    {
+                        "name": "__Secure-1PSID",
+                        "domain": ".google.com",
+                        "expires": time.time() - (3 * 3600),
+                    }
+                ]
+            }
+        ),
+        encoding="utf-8",
+    )
+    cfg_exp = replace(base_cfg, notebooklm=NotebookLMConfig(storage_path=exp_path))
+    res_exp = await run_proactive_auth_check(cfg_exp, notifier=tg, verify_live=False)
+    assert res_exp.ok is False
+    assert len(sent_messages) == 2
+    assert "Auth Check Failed" in sent_messages[1]
+
+

@@ -46,24 +46,39 @@ class PodcastConfig:
     podbean_client_id_env: str = ""
     podbean_client_secret_env: str = ""
     topics_dir: Path | None = None
+    weekly_synthesis_day: str = ""  # e.g. "sunday" to auto-run Week in Review
+    weekly_title_template: str = "Week in Review - {date}"
+    weekly_audio_length: str = "long"
 
 
 @dataclass(frozen=True)
 class ScheduleConfig:
     timezone: str = "Asia/Kolkata"
     primary_run_time: str = "06:00"
+    auth_check_time: str = "22:00"
+    auth_warn_hours: int = 48
     failover_cutoff_minutes: int = 20
     lock_ttl_seconds: int = 2400
     http_timeout_seconds: float = 10.0
 
     @property
     def primary_hour_minute(self) -> tuple[int, int]:
-        parts = self.primary_run_time.strip().split(":")
+        return self._parse_hhmm(self.primary_run_time, "PRIMARY_RUN_TIME")
+
+    @property
+    def auth_check_hour_minute(self) -> tuple[int, int] | None:
+        if not self.auth_check_time.strip():
+            return None
+        return self._parse_hhmm(self.auth_check_time, "AUTH_CHECK_TIME")
+
+    @staticmethod
+    def _parse_hhmm(raw: str, label: str) -> tuple[int, int]:
+        parts = raw.strip().split(":")
         if len(parts) != 2:
-            raise ValueError(f"Invalid PRIMARY_RUN_TIME '{self.primary_run_time}', expected HH:MM")
+            raise ValueError(f"Invalid {label} '{raw}', expected HH:MM")
         hour, minute = int(parts[0]), int(parts[1])
         if not (0 <= hour <= 23 and 0 <= minute <= 59):
-            raise ValueError(f"Out-of-range PRIMARY_RUN_TIME '{self.primary_run_time}'")
+            raise ValueError(f"Out-of-range {label} '{raw}'")
         return hour, minute
 
 
@@ -79,6 +94,8 @@ class HarvesterConfig:
     arc_match_threshold: float = 0.22
     stale_arc_days: int = 7
     request_timeout_seconds: float = 15.0
+    enrich_top_clusters: int = 12
+    article_max_chars: int = 1800
 
 
 @dataclass(frozen=True)
@@ -137,6 +154,18 @@ class TelegramConfig:
 
 
 @dataclass(frozen=True)
+class TranscriptionConfig:
+    api_key: str = ""
+    model: str = "whisper-large-v3-turbo"
+    api_base_url: str = "https://api.groq.com/openai/v1"
+    timeout_seconds: float = 120.0
+
+    @property
+    def enabled(self) -> bool:
+        return bool(self.api_key)
+
+
+@dataclass(frozen=True)
 class StorageConfig:
     root: Path
     db_path: Path
@@ -145,6 +174,7 @@ class StorageConfig:
     episodes_dir: Path
     feed_xml_path: Path
     cleanup_after_publish: bool = True
+    transcripts_dir: Path | None = None
 
 
 @dataclass(frozen=True)
@@ -162,6 +192,7 @@ class AppConfig:
     publisher_backend: str
     ffmpeg_bin: str
     feeds: tuple[FeedConfig, ...] = field(default_factory=tuple)
+    transcription: TranscriptionConfig = field(default_factory=TranscriptionConfig)
 
 
 def _resolve_optional_path(raw: str | None, base_dir: Path) -> Path | None:
@@ -318,6 +349,7 @@ def load_config(
         episodes_dir=storage_root / "episodes",
         feed_xml_path=storage_root / "feed.xml",
         cleanup_after_publish=_env_bool("STORAGE_CLEANUP_AFTER_PUBLISH", True),
+        transcripts_dir=storage_root / "transcripts",
     )
 
     topics_dir_raw = pod_raw.get("topics_dir")
@@ -360,6 +392,16 @@ def load_config(
         podbean_client_id_env=str(pod_raw.get("podbean_client_id_env", "")),
         podbean_client_secret_env=str(pod_raw.get("podbean_client_secret_env", "")),
         topics_dir=topics_dir,
+        weekly_synthesis_day=_env_str(
+            "WEEKLY_SYNTHESIS_DAY",
+            str(pod_raw.get("weekly_synthesis_day", PodcastConfig.weekly_synthesis_day)),
+        ).lower(),
+        weekly_title_template=str(
+            pod_raw.get("weekly_title_template", PodcastConfig.weekly_title_template)
+        ),
+        weekly_audio_length=str(
+            pod_raw.get("weekly_audio_length", PodcastConfig.weekly_audio_length)
+        ),
     )
 
     schedule = ScheduleConfig(
@@ -367,6 +409,14 @@ def load_config(
         primary_run_time=_env_str(
             "PRIMARY_RUN_TIME",
             str(sched_raw.get("primary_run_time", ScheduleConfig.primary_run_time)),
+        ),
+        auth_check_time=_env_str(
+            "AUTH_CHECK_TIME",
+            str(sched_raw.get("auth_check_time", ScheduleConfig.auth_check_time)),
+        ),
+        auth_warn_hours=_env_int(
+            "AUTH_WARN_HOURS",
+            int(sched_raw.get("auth_warn_hours", ScheduleConfig.auth_warn_hours)),
         ),
         failover_cutoff_minutes=_env_int(
             "FAILOVER_CUTOFF_MINUTES",
@@ -378,6 +428,7 @@ def load_config(
         ),
     )
     _ = schedule.primary_hour_minute  # Validate HH:MM early
+    _ = schedule.auth_check_hour_minute
 
     harvester = HarvesterConfig(
         lookback_hours=int(harv_raw.get("lookback_hours", HarvesterConfig.lookback_hours)),
@@ -405,6 +456,12 @@ def load_config(
         stale_arc_days=int(harv_raw.get("stale_arc_days", HarvesterConfig.stale_arc_days)),
         request_timeout_seconds=float(
             harv_raw.get("request_timeout_seconds", HarvesterConfig.request_timeout_seconds)
+        ),
+        enrich_top_clusters=int(
+            harv_raw.get("enrich_top_clusters", HarvesterConfig.enrich_top_clusters)
+        ),
+        article_max_chars=int(
+            harv_raw.get("article_max_chars", HarvesterConfig.article_max_chars)
         ),
     )
 
@@ -501,6 +558,13 @@ def load_config(
         if isinstance(item, dict) and item.get("url") and item.get("name")
     )
 
+    transcription = TranscriptionConfig(
+        api_key=_env_str("GROQ_API_KEY", ""),
+        model=_env_str("GROQ_WHISPER_MODEL", TranscriptionConfig.model) or TranscriptionConfig.model,
+        api_base_url=_env_str("GROQ_API_BASE_URL", TranscriptionConfig.api_base_url)
+        or TranscriptionConfig.api_base_url,
+    )
+
     return AppConfig(
         base_dir=resolved_base,
         storage=storage,
@@ -515,5 +579,6 @@ def load_config(
         publisher_backend=publisher_backend,
         ffmpeg_bin=_env_str("FFMPEG_BIN", "ffmpeg") or "ffmpeg",
         feeds=feeds,
+        transcription=transcription,
     )
 

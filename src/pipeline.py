@@ -4,14 +4,15 @@ from __future__ import annotations
 
 import logging
 from collections import Counter
-from dataclasses import dataclass
-from datetime import date
+from dataclasses import dataclass, replace
+from datetime import date, timedelta
 from pathlib import Path
+from typing import Any
 
 from opentelemetry import trace
 
 from .config import AppConfig
-from .harvester import build_dossier, harvest_feeds
+from .harvester import build_dossier, build_weekly_dossier, harvest_feeds
 from .harvester.debate_dossier import build_debate_dossier
 from .harvester.topic_engine import (
     DebateTopic,
@@ -20,16 +21,22 @@ from .harvester.topic_engine import (
     load_local_topics,
     select_today_topic,
 )
-from .memory import StateDB, build_continuity_prompt, match_developing_arcs
+from .memory import (
+    StateDB,
+    build_continuity_prompt,
+    build_weekly_synthesis_prompt,
+    match_developing_arcs,
+)
 from .memory.debate_prompt import build_debate_prompt
 from .notifications import TelegramNotifier
-from .processor import master_episode_audio
+from .processor import master_episode_audio, transcribe_audio_to_vtt
 from .producer import NotebookLMAuthError, generate_ephemeral_audio
 from .publisher import PublisherBackend, build_publisher
 from .publisher.github_pages import (
     merge_and_publish_show_rss,
     publish_dossier_to_github_pages,
     push_staged_github_pages_bundle,
+    stage_transcript_for_github_pages,
 )
 from .utils import ensure_dir, now_in_timezone
 
@@ -48,16 +55,18 @@ class PipelineResult:
     dossier_md_path: str = ""
     dossier_pdf_path: str = ""
     prompt_path: str = ""
+    transcript_vtt_path: str = ""
     error_kind: str = ""
     error_message: str = ""
 
 
 def prune_storage_artifacts(storage: Any, *, preserve_mp3: bool = False) -> int:
-    """Remove historical dossiers, prompts, and optionally mp3 episodes to save volume disk."""
+    """Remove historical dossiers, prompts, transcripts, and optionally mp3 episodes to save volume disk."""
     deleted = 0
     dirs_to_clean = [
         getattr(storage, "dossiers_dir", None),
         getattr(storage, "prompts_dir", None),
+        getattr(storage, "transcripts_dir", None),
     ]
     for folder in dirs_to_clean:
         if folder is not None and Path(folder).is_dir():
@@ -120,6 +129,7 @@ async def run_daily_pipeline(
     dry_run: bool = False,
     skip_notebooklm: bool = False,
     force: bool = False,
+    weekly: bool | None = None,
 ) -> PipelineResult:
     """Execute the daily news podcast pipeline idempotently for target_date."""
     with _tracer.start_as_current_span("pipeline.run_once") as span:
@@ -133,6 +143,7 @@ async def run_daily_pipeline(
             dry_run=dry_run,
             skip_notebooklm=skip_notebooklm,
             force=force,
+            weekly=weekly,
         )
         span.set_attribute("podcast.episode_date", result.episode_date)
         span.set_attribute("podcast.status", result.status)
@@ -149,6 +160,7 @@ async def _run_daily_pipeline_impl(
     dry_run: bool = False,
     skip_notebooklm: bool = False,
     force: bool = False,
+    weekly: bool | None = None,
 ) -> PipelineResult:
     ensure_dir(cfg.storage.root)
     state_db = db or StateDB(cfg.storage.db_path)
@@ -157,9 +169,28 @@ async def _run_daily_pipeline_impl(
 
     ep_date = target_date or now_in_timezone(cfg.schedule.timezone).date()
     date_str = ep_date.isoformat()
-    episode_title = cfg.podcast.episode_title_template.format(
+    if cfg.podcast.show_type != "news":
+        is_weekly = False
+    elif weekly is not None:
+        is_weekly = weekly
+    else:
+        day_name = ep_date.strftime("%A").lower()
+        is_weekly = bool(
+            cfg.podcast.weekly_synthesis_day
+            and cfg.podcast.weekly_synthesis_day.strip().lower() == day_name
+        )
+
+    title_tmpl = (
+        cfg.podcast.weekly_title_template if is_weekly else cfg.podcast.episode_title_template
+    )
+    episode_title = title_tmpl.format(
         date=date_str,
         topic=cfg.podcast.show_title,
+    )
+    effective_podcast_cfg = (
+        replace(cfg.podcast, audio_length=cfg.podcast.weekly_audio_length)
+        if is_weekly
+        else cfg.podcast
     )
     node_id = cfg.failover.node_id
 
@@ -318,27 +349,57 @@ async def _run_daily_pipeline_impl(
                 threshold=cfg.harvester.arc_match_threshold,
             )
 
-            # 3. Build Markdown + PDF dossier and Continuity Prompt
-            dossier = build_dossier(
-                episode_date=ep_date,
-                show_title=cfg.podcast.show_title,
-                clusters=clusters,
-                matched_arcs=matched_arcs,
-                dossiers_dir=cfg.storage.dossiers_dir,
-                cfg=cfg.harvester,
-            )
-            prompt_text, prompt_path = build_continuity_prompt(
-                episode_date=ep_date,
-                show_title=cfg.podcast.show_title,
-                matched_arcs=matched_arcs,
-                clusters=clusters,
-                prompts_dir=cfg.storage.prompts_dir,
-                audio_format=cfg.podcast.audio_format,
-                audio_length=cfg.podcast.audio_length,
-            )
-            description = _build_episode_description(
-                ep_date, cfg.podcast.show_title, clusters, matched_arcs
-            )
+            # 3. Build Markdown + PDF dossier and Continuity / Weekly Synthesis Prompt
+            if is_weekly:
+                since_date = ep_date - timedelta(days=6)
+                weekly_arcs = state_db.get_arcs_since(since_date)
+                weekly_episodes = state_db.get_episodes_since(since_date, before_date=ep_date)
+                dossier = build_weekly_dossier(
+                    episode_date=ep_date,
+                    show_title=cfg.podcast.show_title,
+                    weekly_arcs=weekly_arcs,
+                    weekly_episodes=weekly_episodes,
+                    fresh_clusters=clusters,
+                    matched_arcs=matched_arcs,
+                    dossiers_dir=cfg.storage.dossiers_dir,
+                    cfg=cfg.harvester,
+                )
+                prompt_text, prompt_path = build_weekly_synthesis_prompt(
+                    episode_date=ep_date,
+                    show_title=cfg.podcast.show_title,
+                    weekly_arcs=weekly_arcs,
+                    weekly_episodes=weekly_episodes,
+                    fresh_clusters=clusters,
+                    prompts_dir=cfg.storage.prompts_dir,
+                )
+                arc_titles = [f"• [Arc] {a.title}" for a in weekly_arcs[:3]]
+                fresh_titles = [f"• [{c.category}] {c.headline}" for c in clusters[:2]]
+                desc_body = "\n".join(arc_titles + fresh_titles)
+                description = (
+                    f"{cfg.podcast.show_title} Week in Review ({ep_date.strftime('%b %d, %Y')}):\n"
+                    f"{desc_body}"
+                ).strip()[:495]
+            else:
+                dossier = build_dossier(
+                    episode_date=ep_date,
+                    show_title=cfg.podcast.show_title,
+                    clusters=clusters,
+                    matched_arcs=matched_arcs,
+                    dossiers_dir=cfg.storage.dossiers_dir,
+                    cfg=cfg.harvester,
+                )
+                prompt_text, prompt_path = build_continuity_prompt(
+                    episode_date=ep_date,
+                    show_title=cfg.podcast.show_title,
+                    matched_arcs=matched_arcs,
+                    clusters=clusters,
+                    prompts_dir=cfg.storage.prompts_dir,
+                    audio_format=cfg.podcast.audio_format,
+                    audio_length=cfg.podcast.audio_length,
+                )
+                description = _build_episode_description(
+                    ep_date, cfg.podcast.show_title, clusters, matched_arcs
+                )
 
         if dry_run or skip_notebooklm:
             logger.info(
@@ -376,7 +437,7 @@ async def _run_daily_pipeline_impl(
         # 4. Generate ephemeral NotebookLM audio overview (.m4a)
         await _notify(
             "Generating NotebookLM Audio",
-            f"Uploading `{dossier.pdf_path.name}` and generating `{cfg.podcast.audio_format}` ({cfg.podcast.audio_length}) overview...",
+            f"Uploading `{dossier.pdf_path.name}` and generating `{effective_podcast_cfg.audio_format}` ({effective_podcast_cfg.audio_length}) overview...",
             status="running",
         )
         await generate_ephemeral_audio(
@@ -385,7 +446,7 @@ async def _run_daily_pipeline_impl(
             prompt_text=prompt_text,
             output_audio_path=raw_m4a_path,
             notebooklm_cfg=cfg.notebooklm,
-            podcast_cfg=cfg.podcast,
+            podcast_cfg=effective_podcast_cfg,
             storage_root=cfg.storage.root,
             prefer_writable_seed=(cfg.failover.node_role == "primary"),
         )
@@ -407,6 +468,17 @@ async def _run_daily_pipeline_impl(
         )
         raw_m4a_path.unlink(missing_ok=True)
         mp3_kb = mastered_mp3.stat().st_size // 1024
+
+        # 5b. Optional zero-CPU WebVTT transcription via Groq Whisper free tier
+        transcripts_dir = cfg.storage.transcripts_dir or (cfg.storage.root / "transcripts")
+        generated_vtt = await transcribe_audio_to_vtt(
+            audio_path=mastered_mp3,
+            output_vtt_path=transcripts_dir / f"{date_str}.vtt",
+            cfg=cfg.transcription,
+            language=cfg.podcast.language,
+            ffmpeg_bin=cfg.ffmpeg_bin,
+        )
+
         await _notify(
             "Audio Mastered & Uploading",
             f"Mastered `{mastered_mp3.name}` ({mp3_kb} KB). Publishing to `{cfg.publisher_backend}`...",
@@ -424,6 +496,18 @@ async def _run_daily_pipeline_impl(
         # 6b. Update show-specific Spotify RSS feed & stage/push to GitHub Pages in a single commit
         if cfg.publisher_backend == "internet_archive" and published.media_url:
             ep_guid = f"{cfg.podcast.show_id.replace('_', '-')}-{date_str}"
+            staged_vtt: Path | None = None
+            transcript_public_url = ""
+            if generated_vtt is not None:
+                vtt_res = stage_transcript_for_github_pages(
+                    base_dir=cfg.base_dir,
+                    show_id_hint=cfg.podcast.show_id,
+                    episode_date=date_str,
+                    vtt_path=generated_vtt,
+                )
+                if vtt_res is not None:
+                    staged_vtt, transcript_public_url = vtt_res
+
             staged_rss = merge_and_publish_show_rss(
                 base_dir=cfg.base_dir,
                 show_id_hint=cfg.podcast.show_id,
@@ -433,6 +517,7 @@ async def _run_daily_pipeline_impl(
                 pub_date=now_in_timezone(cfg.schedule.timezone),
                 media_url=published.media_url,
                 audio_path=mastered_mp3,
+                transcript_url=transcript_public_url,
                 auto_push=False,
             )
             staged_dossier = publish_dossier_to_github_pages(
@@ -442,10 +527,15 @@ async def _run_daily_pipeline_impl(
                 episode_guid=ep_guid,
                 title=published.title,
                 dossier_md_path=dossier.markdown_path,
-                category=topic.category if cfg.podcast.show_type == "debate" else "",
+                category=(
+                    topic.category
+                    if cfg.podcast.show_type == "debate"
+                    else ("Weekly Synthesis" if is_weekly else "")
+                ),
+                transcript_url=transcript_public_url,
                 auto_push=False,
             )
-            staged_files = [p for p in (staged_rss, staged_dossier) if p is not None]
+            staged_files = [p for p in (staged_rss, staged_dossier, staged_vtt) if p is not None]
             if staged_dossier is not None:
                 manifest_file = staged_dossier.parent / "manifest.json"
                 if manifest_file.is_file():
@@ -542,6 +632,7 @@ async def _run_daily_pipeline_impl(
             dossier_md_path=str(dossier.markdown_path),
             dossier_pdf_path=str(dossier.pdf_path),
             prompt_path=str(prompt_path),
+            transcript_vtt_path=str(generated_vtt) if generated_vtt else "",
         )
 
     except NotebookLMAuthError as exc:

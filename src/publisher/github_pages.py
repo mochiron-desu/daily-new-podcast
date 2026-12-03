@@ -8,6 +8,7 @@ import logging
 import os
 import shutil
 import subprocess
+import xml.etree.ElementTree as ET
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
 from pathlib import Path
@@ -303,6 +304,19 @@ def push_github_pages(
 def _parse_existing_rss_episodes(feed_path: Path) -> list[RssEpisodeInput]:
     if not feed_path.is_file():
         return []
+    transcript_by_guid: dict[str, str] = {}
+    try:
+        root = ET.fromstring(feed_path.read_bytes())
+        for item_el in root.findall("./channel/item"):
+            guid_el = item_el.find("guid")
+            tr_el = item_el.find("{https://podcastindex.org/namespace/1.0}transcript")
+            if guid_el is not None and guid_el.text and tr_el is not None:
+                t_url = tr_el.attrib.get("url", "").strip()
+                if t_url:
+                    transcript_by_guid[guid_el.text.strip()] = t_url
+    except Exception:
+        pass
+
     parsed = feedparser.parse(str(feed_path))
     items: list[RssEpisodeInput] = []
     for entry in parsed.entries:
@@ -334,15 +348,17 @@ def _parse_existing_rss_episodes(feed_path: Path) -> list[RssEpisodeInput]:
         elif dur_raw.isdigit():
             dur_secs = int(dur_raw)
 
+        guid_str = str(entry.get("id") or entry.get("guid") or media_url)
         items.append(
             RssEpisodeInput(
-                guid=str(entry.get("id") or entry.get("guid") or media_url),
+                guid=guid_str,
                 title=str(entry.get("title", "Untitled")),
                 description=str(entry.get("summary", "") or entry.get("title", "")),
                 pub_date=pub_dt,
                 media_url=media_url,
                 size_bytes=size_bytes,
                 duration_seconds=dur_secs,
+                transcript_url=transcript_by_guid.get(guid_str, ""),
             )
         )
     return items
@@ -362,6 +378,34 @@ def _resolve_show_from_registry(base_dir: Path, show_id_hint: str) -> tuple[str,
     return pages_base, show
 
 
+def stage_transcript_for_github_pages(
+    *,
+    base_dir: Path,
+    show_id_hint: str,
+    episode_date: str,
+    vtt_path: Path,
+    docs_dir_name: str = "docs",
+) -> tuple[Path, str] | None:
+    """Copy a WebVTT transcript into docs/transcripts/<show_id>/<date>.vtt and return (staged_path, public_url)."""
+    if not vtt_path.is_file():
+        return None
+    resolved = _resolve_show_from_registry(base_dir, show_id_hint)
+    if resolved is None:
+        return None
+    pages_base, show = resolved
+
+    target_dir = base_dir / docs_dir_name / "transcripts" / show.id
+    ensure_dir(target_dir)
+    filename = f"{episode_date}.vtt"
+    target_vtt = target_dir / filename
+    atomic_write_bytes(target_vtt, vtt_path.read_bytes())
+
+    public_url = (
+        f"{pages_base.rstrip('/')}/transcripts/{show.id}/{filename}" if pages_base else ""
+    )
+    return target_vtt, public_url
+
+
 def merge_and_publish_show_rss(
     *,
     base_dir: Path,
@@ -372,6 +416,7 @@ def merge_and_publish_show_rss(
     pub_date: datetime,
     media_url: str,
     audio_path: Path,
+    transcript_url: str = "",
     auto_push: bool = True,
 ) -> Path | None:
     """Merge a newly published episode into the show's RSS feed, validate, stage, and push."""
@@ -400,6 +445,7 @@ def merge_and_publish_show_rss(
 
     size_bytes = audio_path.stat().st_size if audio_path.is_file() else 0
     duration_seconds = get_mp3_duration_seconds(audio_path) if audio_path.is_file() else 0
+    prior = by_guid.get(episode_guid)
     new_ep = RssEpisodeInput(
         guid=episode_guid,
         title=title,
@@ -408,6 +454,7 @@ def merge_and_publish_show_rss(
         media_url=media_url,
         size_bytes=size_bytes,
         duration_seconds=duration_seconds,
+        transcript_url=transcript_url or (prior.transcript_url if prior else ""),
     )
     by_guid[new_ep.guid] = new_ep
 
@@ -435,6 +482,7 @@ def publish_dossier_to_github_pages(
     title: str,
     dossier_md_path: Path,
     category: str = "",
+    transcript_url: str = "",
     docs_dir_name: str = "docs",
     auto_push: bool = True,
 ) -> Path | None:
@@ -486,6 +534,8 @@ def publish_dossier_to_github_pages(
     }
     if category:
         new_entry["category"] = category
+    if transcript_url:
+        new_entry["transcript_url"] = transcript_url
 
     by_key = {(str(e.get("date", "")), str(e.get("file", ""))): e for e in entries}
     by_key[(episode_date, dossier_md_path.name)] = new_entry

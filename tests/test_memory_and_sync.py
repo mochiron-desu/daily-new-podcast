@@ -169,3 +169,109 @@ def test_lock_mutual_exclusion_and_release(tmp_path: Path) -> None:
     ok3, _ = db.acquire_lock("2026-11-10", node_id="node-b", node_priority=10, ttl_seconds=600)
     assert ok3 is True
 
+
+async def test_weekly_synthesis_dossier_prompt_and_sunday_pipeline(
+    tmp_path: Path, monkeypatch
+) -> None:
+    from dataclasses import replace
+    from src.config import FeedConfig, HarvesterConfig, load_config
+    from src.harvester import build_weekly_dossier
+    from src.memory import build_weekly_synthesis_prompt
+    from src.pipeline import run_daily_pipeline
+
+    db = StateDB(tmp_path / "weekly.sqlite")
+    mon_cluster = StoryCluster(
+        cluster_id="rbi-rate-review",
+        headline="RBI MPC begins three-day monetary policy review in Mumbai",
+        category="National",
+        sources=["Livemint"],
+        urls=["https://example.com/rbi-1"],
+        summaries=["Repo rate expected to hold steady amid food inflation focus."],
+        keywords={"rbi", "mpc", "monetary", "policy", "repo"},
+        score=2.2,
+        latest_published=datetime(2026, 11, 30, 5, 0, tzinfo=timezone.utc),
+    )
+    db.update_story_arcs_after_episode(
+        episode_date=date(2026, 11, 30),
+        matched_arcs=[],
+        all_clusters=[mon_cluster],
+        source_node="railway-primary",
+    )
+    wed_cluster = StoryCluster(
+        cluster_id="rbi-holds-repo",
+        headline="RBI holds repo rate at 6.5% and raises GDP forecast",
+        category="National",
+        sources=["The Hindu"],
+        urls=["https://example.com/rbi-2"],
+        summaries=["MPC votes 5-1 to keep benchmark rate unchanged."],
+        keywords={"rbi", "mpc", "repo", "rate", "monetary", "policy"},
+        score=2.8,
+        latest_published=datetime(2026, 12, 2, 5, 0, tzinfo=timezone.utc),
+    )
+    matched = match_developing_arcs(db.get_developing_arcs(), [wed_cluster])
+    db.update_story_arcs_after_episode(
+        episode_date=date(2026, 12, 2),
+        matched_arcs=matched,
+        all_clusters=[wed_cluster],
+        source_node="railway-primary",
+    )
+    db.upsert_episode(
+        episode_date=date(2026, 12, 2),
+        title="Daily Brief - 2026-12-02",
+        status="published",
+        source_node="railway-primary",
+        summary_text="Daily Morning Brief:\n• [National] RBI holds repo rate at 6.5%",
+        topics_covered=["RBI holds repo rate at 6.5%"],
+    )
+
+    sunday = date(2026, 12, 6)  # Sunday
+    weekly_arcs = db.get_arcs_since(date(2026, 11, 30))
+    weekly_eps = db.get_episodes_since(date(2026, 11, 30), before_date=sunday)
+    assert len(weekly_arcs) == 1
+    assert "2026-11-30" in weekly_arcs[0].cumulative_summary
+    assert "2026-12-02" in weekly_arcs[0].cumulative_summary
+    assert len(weekly_eps) == 1
+
+    dossier = build_weekly_dossier(
+        episode_date=sunday,
+        show_title="Daily Morning Brief",
+        weekly_arcs=weekly_arcs,
+        weekly_episodes=weekly_eps,
+        fresh_clusters=[wed_cluster],
+        matched_arcs=[],
+        dossiers_dir=tmp_path / "dossiers",
+        cfg=HarvesterConfig(),
+    )
+    assert "Week in Review Dossier" in dossier.markdown_text
+    assert "Defining Story Arcs of the Week" in dossier.markdown_text
+
+    prompt_txt, _ = build_weekly_synthesis_prompt(
+        episode_date=sunday,
+        show_title="Daily Morning Brief",
+        weekly_arcs=weekly_arcs,
+        weekly_episodes=weekly_eps,
+        fresh_clusters=[wed_cluster],
+        prompts_dir=tmp_path / "prompts",
+    )
+    assert "Week in Review" in prompt_txt
+    assert "Three Things to Watch Next Week" in prompt_txt
+
+    monkeypatch.setenv("STORAGE_DIR", str(tmp_path / "pipe_storage"))
+    cfg = load_config(
+        base_dir=Path(__file__).resolve().parent.parent,
+        env_file=tmp_path / "empty.env",
+    )
+    cfg = replace(
+        cfg,
+        feeds=(FeedConfig(name="Test", category="National", url="https://example.com/rss"),),
+    )
+
+    async def fake_harvest(*args, **kwargs):
+        return [wed_cluster]
+
+    monkeypatch.setattr("src.pipeline.harvest_feeds", fake_harvest)
+    res = await run_daily_pipeline(cfg, db=db, target_date=sunday, dry_run=True)
+    assert res.status == "dry_run_complete"
+    assert res.title == "Week in Review - 2026-12-06"
+
+

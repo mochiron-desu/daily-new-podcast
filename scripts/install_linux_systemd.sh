@@ -43,13 +43,40 @@ AccuracySec=1min
 WantedBy=timers.target
 EOF
 
+cat > "$UNIT_DIR/daily-news-podcast-auth-check.service" <<EOF
+[Unit]
+Description=Daily News Podcast Proactive NotebookLM Auth Check
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+WorkingDirectory=$REPO_DIR
+Environment=PYTHONPATH=$REPO_DIR
+ExecStart=$PYTHON_BIN -m src.cli auth-check
+EOF
+
+cat > "$UNIT_DIR/daily-news-podcast-auth-check.timer" <<EOF
+[Unit]
+Description=Run Proactive NotebookLM Auth Check Every Evening (22:00)
+
+[Timer]
+OnCalendar=*-*-* 22:00:00
+Persistent=true
+AccuracySec=1min
+
+[Install]
+WantedBy=timers.target
+EOF
+
 systemctl --user daemon-reload
 if command -v systemd-analyze >/dev/null 2>&1; then
     systemd-analyze --user verify "$UNIT_DIR/daily-news-podcast-failover.timer"
+    systemd-analyze --user verify "$UNIT_DIR/daily-news-podcast-auth-check.timer"
 fi
-systemctl --user enable daily-news-podcast-failover.timer
-systemctl --user restart daily-news-podcast-failover.timer
-echo "[OK] Installed and enabled daily-news-podcast-failover.timer"
+systemctl --user enable daily-news-podcast-failover.timer daily-news-podcast-auth-check.timer
+systemctl --user restart daily-news-podcast-failover.timer daily-news-podcast-auth-check.timer
+echo "[OK] Installed and enabled failover and 22:00 proactive auth-check timers"
 
 if [[ "$WITH_STANDBY" == "--with-standby" ]]; then
     cat > "$UNIT_DIR/daily-news-podcast-standby.service" <<EOF

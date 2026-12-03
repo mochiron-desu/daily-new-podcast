@@ -4,12 +4,14 @@ from __future__ import annotations
 
 import asyncio
 import html
+import json
 import logging
 import re
 from calendar import timegm
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
-from typing import Iterable
+from html.parser import HTMLParser
+from typing import Any, Iterable
 
 import feedparser
 import httpx
@@ -48,6 +50,7 @@ class StoryCluster:
     score: float
     latest_published: datetime | None
     title_keywords: set[str] = field(default_factory=set)
+    full_text: str = ""
 
     @property
     def merged_summary(self) -> str:
@@ -306,18 +309,189 @@ def cluster_articles(
     return _select_balanced_clusters(clusters, cfg.max_clusters)
 
 
+_JSON_LD_RE = re.compile(
+    r'<script[^>]+type=["\']application/ld\+json["\'][^>]*>(.*?)</script>',
+    re.IGNORECASE | re.DOTALL,
+)
+_BOILERPLATE_MARKERS = (
+    "all rights reserved",
+    "cookie policy",
+    "privacy policy",
+    "subscribe to our",
+    "sign in to continue",
+    "download the app",
+    "follow us on",
+)
+
+
+def _find_jsonld_article_body(node: Any) -> str:
+    if isinstance(node, dict):
+        body = node.get("articleBody")
+        if isinstance(body, str) and len(body.strip()) >= 160:
+            return body
+        for val in node.values():
+            found = _find_jsonld_article_body(val)
+            if found:
+                return found
+    elif isinstance(node, list):
+        for item in node:
+            found = _find_jsonld_article_body(item)
+            if found:
+                return found
+    return ""
+
+
+class _ArticleHTMLParser(HTMLParser):
+    _SKIP_TAGS = frozenset(
+        {"script", "style", "noscript", "nav", "header", "footer", "aside", "form", "svg", "button"}
+    )
+    _MAIN_TAGS = frozenset({"article", "main"})
+
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self._skip_depth = 0
+        self._main_depth = 0
+        self._in_p = False
+        self._buf: list[str] = []
+        self.main_paras: list[str] = []
+        self.all_paras: list[str] = []
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        t = tag.lower()
+        if t in self._SKIP_TAGS:
+            self._skip_depth += 1
+        elif t in self._MAIN_TAGS:
+            self._main_depth += 1
+        elif t == "p" and self._skip_depth == 0:
+            self._in_p = True
+            self._buf = []
+
+    def handle_endtag(self, tag: str) -> None:
+        t = tag.lower()
+        if t in self._SKIP_TAGS and self._skip_depth > 0:
+            self._skip_depth -= 1
+        elif t in self._MAIN_TAGS and self._main_depth > 0:
+            self._main_depth -= 1
+        elif t == "p" and self._in_p:
+            self._in_p = False
+            text = _WS_RE.sub(" ", "".join(self._buf)).strip()
+            if len(text) >= 45 and not any(m in text.lower() for m in _BOILERPLATE_MARKERS):
+                self.all_paras.append(text)
+                if self._main_depth > 0:
+                    self.main_paras.append(text)
+            self._buf = []
+
+    def handle_data(self, data: str) -> None:
+        if self._in_p and self._skip_depth == 0:
+            self._buf.append(data)
+
+
+def extract_article_text(raw_html: str, max_chars: int = 1800) -> str:
+    """Extract clean article body text from HTML via JSON-LD articleBody or stdlib paragraph parsing."""
+    if not raw_html or max_chars <= 0:
+        return ""
+
+    for match in _JSON_LD_RE.finditer(raw_html):
+        snippet = match.group(1).strip()
+        if not snippet:
+            continue
+        try:
+            data = json.loads(snippet, strict=False)
+        except Exception:
+            continue
+        body = _find_jsonld_article_body(data)
+        if body:
+            cleaned = clean_html_text(body, max_chars=max_chars)
+            if len(cleaned) >= 160:
+                return cleaned
+
+    parser = _ArticleHTMLParser()
+    try:
+        parser.feed(raw_html)
+        parser.close()
+    except Exception:
+        return ""
+
+    paras = parser.main_paras if sum(len(p) for p in parser.main_paras) >= 200 else parser.all_paras
+    if not paras:
+        return ""
+    joined = " ".join(paras)
+    if len(joined) < 160:
+        return ""
+    if len(joined) > max_chars:
+        return joined[: max_chars - 3].rstrip() + "..."
+    return joined
+
+
+async def enrich_clusters_with_articles(
+    clusters: list[StoryCluster],
+    cfg: HarvesterConfig,
+    client: httpx.AsyncClient | None = None,
+) -> int:
+    """Fetch full article prose for top clusters concurrently. Returns enriched cluster count."""
+    if cfg.enrich_top_clusters <= 0 or not clusters:
+        return 0
+
+    targets = clusters[: cfg.enrich_top_clusters]
+    sem = asyncio.Semaphore(6)
+
+    async def _enrich_one(http: httpx.AsyncClient, cluster: StoryCluster) -> bool:
+        for url in cluster.urls[:2]:
+            if not url:
+                continue
+            try:
+                async with sem:
+                    resp = await http.get(url, follow_redirects=True)
+                if resp.status_code != 200:
+                    continue
+                ctype = resp.headers.get("content-type", "").lower()
+                if ctype and "html" not in ctype and "xml" not in ctype:
+                    continue
+                extracted = extract_article_text(resp.text, max_chars=cfg.article_max_chars)
+                if extracted and len(extracted) > len(cluster.merged_summary) + 60:
+                    cluster.full_text = extracted
+                    return True
+            except Exception as exc:
+                logger.debug("Article extraction skipped for '%s': %s", url, exc)
+        return False
+
+    if client is not None:
+        results = await asyncio.gather(*[_enrich_one(client, c) for c in targets])
+    else:
+        headers = {
+            "User-Agent": (
+                "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
+                "(KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
+            )
+        }
+        timeout = httpx.Timeout(min(cfg.request_timeout_seconds, 10.0))
+        async with httpx.AsyncClient(headers=headers, timeout=timeout) as owned_client:
+            results = await asyncio.gather(*[_enrich_one(owned_client, c) for c in targets])
+
+    enriched_count = sum(1 for ok in results if ok)
+    logger.info(
+        "Enriched %d/%d top story cluster(s) with full-article text",
+        enriched_count,
+        len(targets),
+    )
+    return enriched_count
+
+
 async def harvest_feeds(
     feeds: Iterable[FeedConfig],
     cfg: HarvesterConfig,
     reference_now: datetime | None = None,
 ) -> list[StoryCluster]:
-    """Fetch all configured RSS feeds concurrently and return ranked StoryClusters."""
+    """Fetch all configured RSS feeds concurrently, cluster, and enrich top stories."""
     feed_list = list(feeds)
     if not feed_list:
         raise RuntimeError("No RSS feeds configured in config.yaml")
 
     headers = {
-        "User-Agent": "DailyNewsPodcastBot/0.1 (+https://github.com/local/daily-news-podcast)"
+        "User-Agent": (
+            "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
+            "(KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
+        )
     }
     timeout = httpx.Timeout(cfg.request_timeout_seconds)
     async with httpx.AsyncClient(headers=headers, timeout=timeout) as client:
@@ -327,12 +501,14 @@ async def harvest_feeds(
                 for feed in feed_list
             ]
         )
+        articles = [art for batch in batches for art in batch]
+        if not articles:
+            raise RuntimeError("All configured RSS feeds failed or returned zero articles.")
 
-    articles = [art for batch in batches for art in batch]
-    if not articles:
-        raise RuntimeError("All configured RSS feeds failed or returned zero articles.")
+        clusters = cluster_articles(articles, cfg, reference_now=reference_now)
+        if cfg.enrich_top_clusters > 0:
+            await enrich_clusters_with_articles(clusters, cfg, client=client)
 
-    clusters = cluster_articles(articles, cfg, reference_now=reference_now)
     logger.info(
         "Harvested %d article(s) -> %d deduplicated story cluster(s)",
         len(articles),

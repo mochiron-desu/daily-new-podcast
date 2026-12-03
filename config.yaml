@@ -4,6 +4,9 @@ podcast:
   author: "Suraj & AI Hosts"
   language: "en"
   episode_title_template: "Daily Brief — {date}"
+  weekly_synthesis_day: "sunday"
+  weekly_title_template: "Week in Review - {date}"
+  weekly_audio_length: "long"
   audio_format: "deep-dive"   # deep-dive | brief | critique | debate
   audio_length: "default"     # short | default | long
   mp3_bitrate: "192k"
@@ -19,6 +22,8 @@ podcast:
 schedule:
   timezone: "Asia/Kolkata"
   primary_run_time: "06:00"
+  auth_check_time: "22:00"
+  auth_warn_hours: 48
   failover_cutoff_minutes: 20
   lock_ttl_seconds: 2400
   http_timeout_seconds: 10.0
@@ -34,6 +39,8 @@ harvester:
   arc_match_threshold: 0.22
   stale_arc_days: 7
   request_timeout_seconds: 15.0
+  enrich_top_clusters: 12
+  article_max_chars: 1800
 
 feeds:
   # --- Indian National ---

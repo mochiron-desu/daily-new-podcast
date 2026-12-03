@@ -3,9 +3,12 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import date
+from datetime import date, timedelta
 from pathlib import Path
-from typing import Sequence
+from typing import TYPE_CHECKING, Sequence
+
+if TYPE_CHECKING:
+    from ..memory.db import EpisodeRecord, StoryArcRecord
 
 from fpdf import FPDF
 
@@ -63,6 +66,8 @@ def _format_cluster_block(idx: int, cluster: StoryCluster) -> list[str]:
         f"- **Category:** {cluster.category} | **Sources:** {sources_str}",
         f"- **Key Details:** {summary}",
     ]
+    if cluster.full_text:
+        lines.append(f"- **Full Article Extract:** {cluster.full_text}")
     if cluster.urls:
         lines.append(f"- **Primary Link:** {cluster.urls[0]}")
     lines.append("")
@@ -99,6 +104,12 @@ def render_dossier_markdown(
                 [
                     f"- **Today's New Development:** {arc.matched_cluster.headline} — "
                     f"{arc.matched_cluster.merged_summary or 'New update reported.'}",
+                ]
+            )
+            if arc.matched_cluster.full_text:
+                lines.append(f"- **In-Depth Reporting:** {arc.matched_cluster.full_text}")
+            lines.extend(
+                [
                     f"- **Sources Today:** {', '.join(arc.matched_cluster.sources)}",
                     "",
                 ]
@@ -206,6 +217,109 @@ def build_dossier(
         cfg=cfg,
     )
     pdf_bytes = render_dossier_pdf_bytes(md_text, title=f"{show_title} - {date_str}")
+
+    atomic_write_text(md_path, md_text)
+    atomic_write_bytes(pdf_path, pdf_bytes)
+    return DossierArtifacts(
+        episode_date=episode_date,
+        markdown_path=md_path,
+        pdf_path=pdf_path,
+        markdown_text=md_text,
+    )
+
+
+def render_weekly_dossier_markdown(
+    *,
+    episode_date: date,
+    show_title: str,
+    weekly_arcs: Sequence[StoryArcRecord],
+    weekly_episodes: Sequence[EpisodeRecord],
+    fresh_clusters: Sequence[StoryCluster],
+    matched_arcs: Sequence[MatchedArcContext],
+    cfg: HarvesterConfig,
+) -> str:
+    """Render a 7-day 'Week in Review' synthesis dossier combining story trajectories and weekend news."""
+    window_start = (episode_date - timedelta(days=6)).isoformat()
+    lines: list[str] = [
+        f"# {show_title} - Week in Review Dossier ({window_start} to {episode_date.isoformat()})",
+        "",
+        f"Tracked weekly story arcs: {len(weekly_arcs)} | Past episodes synthesized: {len(weekly_episodes)} | Fresh weekend clusters: {len(fresh_clusters)}",
+        "",
+    ]
+
+    matched_by_slug = {m.topic_slug: m for m in matched_arcs}
+    if weekly_arcs:
+        lines.extend(["## 1. Defining Story Arcs of the Week", ""])
+        for idx, arc in enumerate(weekly_arcs[:12], start=1):
+            span = (
+                f"{arc.first_reported_date} -> {arc.last_updated_date}"
+                if arc.last_updated_date != arc.first_reported_date
+                else arc.last_updated_date
+            )
+            lines.append(f"### {idx}. {arc.title} ({span})")
+            for entry in arc.cumulative_summary.splitlines():
+                if entry.strip():
+                    lines.append(f"- {entry.strip()}")
+            if arc.topic_slug in matched_by_slug:
+                m = matched_by_slug[arc.topic_slug]
+                lines.append(
+                    f"- **Weekend Update ({episode_date.isoformat()}):** {m.matched_cluster.headline} - "
+                    f"{m.matched_cluster.merged_summary or 'New development reported.'}"
+                )
+                if m.matched_cluster.full_text:
+                    lines.append(f"- **Weekend Full Extract:** {m.matched_cluster.full_text}")
+            if arc.open_questions:
+                lines.append(f"- **What to Watch Next Week:** {arc.open_questions}")
+            lines.append("")
+
+    if weekly_episodes:
+        lines.extend(["## 2. Day-by-Day Briefing Highlights", ""])
+        for ep in weekly_episodes:
+            summary_clean = " ".join(
+                ln.strip()
+                for ln in ep.summary_text.splitlines()[1:]
+                if ln.strip()
+            ) or ep.summary_text.strip()
+            lines.append(f"- **{ep.episode_date} ({ep.title}):** {summary_clean}")
+        lines.append("")
+
+    if fresh_clusters:
+        lines.extend(["## 3. Fresh Weekend Headlines & Context", ""])
+        for idx, cluster in enumerate(fresh_clusters[: max(6, cfg.top_headlines_count + 4)], start=1):
+            lines.extend(_format_cluster_block(idx, cluster))
+
+    return "\n".join(lines).strip() + "\n"
+
+
+def build_weekly_dossier(
+    *,
+    episode_date: date,
+    show_title: str,
+    weekly_arcs: Sequence[StoryArcRecord],
+    weekly_episodes: Sequence[EpisodeRecord],
+    fresh_clusters: Sequence[StoryCluster],
+    matched_arcs: Sequence[MatchedArcContext],
+    dossiers_dir: Path,
+    cfg: HarvesterConfig,
+) -> DossierArtifacts:
+    """Create both Markdown and PDF weekly synthesis dossiers on disk atomically."""
+    ensure_dir(dossiers_dir)
+    date_str = episode_date.isoformat()
+    md_path = dossiers_dir / f"dossier_{date_str}.md"
+    pdf_path = dossiers_dir / f"dossier_{date_str}.pdf"
+
+    md_text = render_weekly_dossier_markdown(
+        episode_date=episode_date,
+        show_title=show_title,
+        weekly_arcs=weekly_arcs,
+        weekly_episodes=weekly_episodes,
+        fresh_clusters=fresh_clusters,
+        matched_arcs=matched_arcs,
+        cfg=cfg,
+    )
+    pdf_bytes = render_dossier_pdf_bytes(
+        md_text, title=f"{show_title} Week in Review - {date_str}"
+    )
 
     atomic_write_text(md_path, md_text)
     atomic_write_bytes(pdf_path, pdf_bytes)

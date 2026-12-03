@@ -25,7 +25,7 @@ from .memory import StateDB
 from .notifications import check_telegram_credentials
 from .pipeline import run_daily_pipeline
 from .processor import AudioMasteringError, resolve_ffmpeg_binary
-from .producer import check_notebooklm_auth
+from .producer import check_notebooklm_auth, run_proactive_auth_check
 from .publisher import build_publisher
 from .utils import build_uvicorn_log_config, configure_logging, now_in_timezone
 
@@ -59,8 +59,9 @@ async def _cmd_doctor(args: argparse.Namespace) -> int:
         storage_root=cfg.storage.root,
         prefer_writable_seed=(cfg.failover.node_role == "primary"),
         verify_live=args.live,
+        warn_hours=cfg.schedule.auth_warn_hours,
     )
-    tag = "OK" if auth_res.ok else "FAIL"
+    tag = "FAIL" if not auth_res.ok else ("WARN" if auth_res.expiring_soon else "OK")
     print(f"[{tag}] NotebookLM : {auth_res.mode} — {auth_res.detail}")
     if not auth_res.ok:
         failures += 1
@@ -89,6 +90,14 @@ async def _cmd_doctor(args: argparse.Namespace) -> int:
     tg_ok, tg_msg = await check_telegram_credentials(cfg.telegram, verify_live=args.live)
     tg_tag = "OK" if tg_ok else "WARN"
     print(f"[{tg_tag}] Telegram   : {tg_msg}")
+
+    tr_tag = "OK" if cfg.transcription.enabled else "INFO"
+    tr_msg = (
+        f"groq ({cfg.transcription.model})"
+        if cfg.transcription.enabled
+        else "disabled (set GROQ_API_KEY for free WebVTT transcripts)"
+    )
+    print(f"[{tr_tag}] Transcript : {tr_msg}")
 
     today = now_in_timezone(cfg.schedule.timezone).date()
     async with httpx.AsyncClient(timeout=cfg.schedule.http_timeout_seconds) as client:
@@ -157,6 +166,20 @@ def build_parser() -> argparse.ArgumentParser:
     run_p.add_argument("--dry-run", action="store_true", help="Harvest/select topic + dossier + prompt only")
     run_p.add_argument("--skip-notebooklm", action="store_true", help="Skip NotebookLM & publish")
     run_p.add_argument("--force", action="store_true", help="Ignore existing published status")
+    run_p.add_argument(
+        "--weekly",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help="Force or suppress Weekly Synthesis ('Week in Review') mode",
+    )
+
+    auth_p = sub.add_parser(
+        "auth-check",
+        parents=[common_p],
+        help="Proactively verify NotebookLM auth/cookie TTL and alert Telegram on expiry",
+    )
+    auth_p.add_argument("--notify-ok", action="store_true", help="Also send Telegram confirmation when healthy")
+    auth_p.add_argument("--offline", action="store_true", help="Skip live RPC probe and inspect local cookie TTL only")
 
     fail_p = sub.add_parser("failover-check", parents=[common_p], help="Check Railway/peers and run locally if down")
     fail_p.add_argument("--date", default=None, help="Target episode date (YYYY-MM-DD)")
@@ -213,10 +236,30 @@ def main(argv: list[str] | None = None) -> int:
                 dry_run=args.dry_run,
                 skip_notebooklm=args.skip_notebooklm,
                 force=args.force,
+                weekly=args.weekly,
             )
         )
         print(json.dumps(res.__dict__, indent=2))
         return 1 if res.status == "failed" else 0
+
+    if args.command == "auth-check":
+        cfg = load_config(base_dir=base_dir, config_path=config_path, show=args.show)
+        auth_res = asyncio.run(
+            run_proactive_auth_check(
+                cfg,
+                notify_on_ok=args.notify_ok,
+                verify_live=not args.offline,
+            )
+        )
+        payload = {
+            "ok": auth_res.ok,
+            "mode": auth_res.mode,
+            "detail": auth_res.detail,
+            "expiring_soon": auth_res.expiring_soon,
+            "hours_remaining": auth_res.hours_remaining,
+        }
+        print(json.dumps(payload, indent=2))
+        return 0 if auth_res.ok else 1
 
     if args.command == "failover-check":
         cfg = load_config(base_dir=base_dir, config_path=config_path, show=args.show)

@@ -2,14 +2,14 @@
 
 from __future__ import annotations
 
-from datetime import date
+from datetime import date, timedelta
 from pathlib import Path
 from typing import Sequence
 
 from ..harvester.dossier_builder import MatchedArcContext
 from ..harvester.rss_fetcher import StoryCluster
 from ..utils import atomic_write_text, ensure_dir, jaccard_similarity, tokenize_keywords
-from .db import StoryArcRecord
+from .db import EpisodeRecord, StoryArcRecord
 
 
 def match_developing_arcs(
@@ -172,6 +172,61 @@ def build_continuity_prompt(
                 "6. Authentic Broadcast Realism: Never mention 'PDFs', 'dossiers', 'prompts', 'RSS feeds', or 'bullet points'. Speak purely as seasoned broadcast journalists live in the studio.",
             ]
         )
+
+    prompt_text = "\n".join(lines).strip() + "\n"
+    ensure_dir(prompts_dir)
+    prompt_path = prompts_dir / f"prompt_{episode_date.isoformat()}.txt"
+    atomic_write_text(prompt_path, prompt_text)
+    return prompt_text, prompt_path
+
+
+def build_weekly_synthesis_prompt(
+    *,
+    episode_date: date,
+    show_title: str,
+    weekly_arcs: Sequence[StoryArcRecord],
+    weekly_episodes: Sequence[EpisodeRecord],
+    fresh_clusters: Sequence[StoryCluster],
+    prompts_dir: Path,
+) -> tuple[str, Path]:
+    """Generate and persist NotebookLM instructions for the flagship 'Week in Review' synthesis show."""
+    start_label = (episode_date - timedelta(days=6)).strftime("%B %d")
+    end_label = episode_date.strftime("%B %d, %Y")
+    lines: list[str] = [
+        f"You are the charismatic co-hosts of '{show_title}', hosting the flagship Sunday 'Week in Review' "
+        f"edition covering {start_label} to {end_label}.",
+        "Welcome listeners warmly to the weekend synthesis edition, where you zoom out from daily noise to connect the dots across the week's biggest stories.",
+        "",
+    ]
+
+    if weekly_arcs:
+        lines.append("DEFINING MULTI-DAY STORY ARCS OF THE WEEK:")
+        for idx, arc in enumerate(weekly_arcs[:10], start=1):
+            span = (
+                f"{arc.first_reported_date} to {arc.last_updated_date}"
+                if arc.last_updated_date != arc.first_reported_date
+                else arc.last_updated_date
+            )
+            latest_line = arc.cumulative_summary.splitlines()[-1] if arc.cumulative_summary else ""
+            lines.append(f"{idx}. [{arc.title}] ({span}) -> {latest_line[:180]}")
+        lines.append("")
+
+    if fresh_clusters:
+        lines.append("FRESH WEEKEND HEADLINES TO INTEGRATE:")
+        for c in fresh_clusters[:6]:
+            lines.append(f"• [{c.category}] {c.headline}")
+        lines.append("")
+
+    lines.extend(
+        [
+            "WEEKLY SYNTHESIS DELIVERY INSTRUCTIONS:",
+            "1. Synthesize, Don't Just List: Group related events into clear thematic chapters (Indian Governance & Courts, State & Civic Developments, Global Geopolitics, Tech/Economy, and Sports). Explain how stories evolved from the start of the week to today.",
+            "2. Trace Cause & Effect: Highlight what changed mid-week, where initial expectations were overturned, and what concrete stakes carry into next week.",
+            "3. Weave in Weekend Breaking News: Cover the fresh weekend headlines seamlessly so listeners are caught up for Monday morning.",
+            "4. Flagship Weekend Pacing (~12-15 minutes): Maintain sharp chemistry, analytical pushback, and grounded Indian regional context without mentioning PDFs, dossiers, or RSS feeds.",
+            "5. Close with 'Three Things to Watch Next Week': End the show by naming the top three unresolved developments listeners should keep an eye on.",
+        ]
+    )
 
     prompt_text = "\n".join(lines).strip() + "\n"
     ensure_dir(prompts_dir)

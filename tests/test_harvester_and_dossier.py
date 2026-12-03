@@ -171,3 +171,76 @@ def test_cluster_articles_and_dossier_with_regional() -> None:
     assert "### Regional" in md
 
 
+async def test_extract_article_text_and_enrich_clusters(tmp_path: Path) -> None:
+    import httpx
+    from src.harvester.rss_fetcher import enrich_clusters_with_articles, extract_article_text
+
+    jsonld_html = """
+    <html><head>
+    <script type="application/ld+json">
+    {"@context": "https://schema.org", "@type": "NewsArticle",
+     "articleBody": "India's Parliament cleared the Digital Public Infrastructure Bill with a 312-94 vote on Wednesday, allocating INR 14,500 crore over five years for state-level compute clusters and open rural broadband."}
+    </script>
+    </head><body><p>Short teaser.</p></body></html>
+    """
+    extracted_ld = extract_article_text(jsonld_html)
+    assert "312-94 vote" in extracted_ld
+    assert "14,500 crore" in extracted_ld
+
+    dom_html = """
+    <html><body>
+      <nav><p>Subscribe to our newsletter and read our cookie policy today for full access.</p></nav>
+      <article>
+        <p>Researchers at IISc Bengaluru unveiled a room-temperature photonic sensor array capable of detecting trace groundwater contaminants in under ninety seconds during field trials across Karnataka.</p>
+        <p>State water boards in Mysuru and Hubballi will deploy two hundred portable units ahead of the monsoon season to audit rural drinking water reservoirs.</p>
+      </article>
+      <footer><p>Copyright 2026 Example Media Pvt Ltd. All rights reserved worldwide.</p></footer>
+    </body></html>
+    """
+    extracted_dom = extract_article_text(dom_html)
+    assert "IISc Bengaluru" in extracted_dom
+    assert "Mysuru and Hubballi" in extracted_dom
+    assert "All rights reserved" not in extracted_dom
+    assert "cookie policy" not in extracted_dom
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        if "iisc" in str(req.url):
+            return httpx.Response(200, text=dom_html, headers={"content-type": "text/html"})
+        return httpx.Response(404)
+
+    now = datetime(2026, 11, 10, 5, 0, tzinfo=timezone.utc)
+    clusters = cluster_articles(
+        [
+            NewsArticle(
+                title="IISc unveils rapid photonic water sensor",
+                summary="Short RSS summary.",
+                url="https://example.com/iisc-sensor",
+                source_name="The Hindu - Sci-Tech",
+                category="Tech",
+                published_at=now,
+                keywords=frozenset({"iisc", "photonic", "sensor"}),
+            )
+        ],
+        HarvesterConfig(enrich_top_clusters=5),
+        reference_now=now,
+    )
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        count = await enrich_clusters_with_articles(
+            clusters, HarvesterConfig(enrich_top_clusters=5), client=client
+        )
+    assert count == 1
+    assert "Mysuru and Hubballi" in clusters[0].full_text
+
+    dossier = build_dossier(
+        episode_date=date(2026, 11, 10),
+        show_title="Daily Morning Brief",
+        clusters=clusters,
+        matched_arcs=[],
+        dossiers_dir=tmp_path / "enriched_dossiers",
+        cfg=HarvesterConfig(),
+    )
+    assert "Full Article Extract:" in dossier.markdown_text
+    assert "Mysuru and Hubballi" in dossier.markdown_text
+
+
+

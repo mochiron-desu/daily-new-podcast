@@ -7,6 +7,7 @@ from .notebooklm_driver import (
     check_notebooklm_auth,
     generate_ephemeral_audio,
     resolve_notebooklm_storage,
+    run_proactive_auth_check,
 )
 
 __all__ = [
@@ -16,5 +17,6 @@ __all__ = [
     "check_notebooklm_auth",
     "generate_ephemeral_audio",
     "resolve_notebooklm_storage",
+    "run_proactive_auth_check",
 ]
 
