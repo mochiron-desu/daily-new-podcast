@@ -211,7 +211,21 @@
     const listEl = document.getElementById("episode-list");
     const searchEl = document.getElementById("episode-search");
     const contentEl = document.getElementById("article-content");
+    const sidebarEl = document.getElementById("episode-sidebar");
+    const toggleEl = document.getElementById("sidebar-toggle");
     if (!listEl || !contentEl) return;
+
+    function setSidebarOpen(open) {
+      if (!sidebarEl || !toggleEl) return;
+      sidebarEl.classList.toggle("is-open", open);
+      toggleEl.setAttribute("aria-expanded", open ? "true" : "false");
+    }
+
+    if (toggleEl && sidebarEl) {
+      toggleEl.addEventListener("click", () => {
+        setSidebarOpen(!sidebarEl.classList.contains("is-open"));
+      });
+    }
 
     let rssEpisodes = [];
     let manifestEntries = [];
@@ -317,9 +331,22 @@
           </div>
           <div class="episode-item-title">${escapeHtml(ep.title)}</div>
         `;
-        btn.addEventListener("click", () => selectEpisode(idx));
+        btn.addEventListener("click", () => {
+          selectEpisode(idx);
+          if (window.innerWidth <= 880) {
+            setSidebarOpen(false);
+            contentEl.scrollIntoView({ behavior: "smooth", block: "start" });
+          }
+        });
         listEl.appendChild(btn);
       });
+    }
+
+    if (toggleEl && merged.length > 0) {
+      const labelSpan = toggleEl.querySelector("span");
+      if (labelSpan) {
+        labelSpan.textContent = `Browse Episodes (${merged.length})`;
+      }
     }
 
     if (searchEl) {

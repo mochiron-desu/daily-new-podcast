@@ -20,17 +20,28 @@
 
   <main class="container">
     <div class="blog-header">
-      <img src="./podcasts/against-the-grain/artwork/cover-v2.jpg" alt="Against The Grain" />
-      <div>
+      <img class="blog-header-cover" src="./podcasts/against-the-grain/artwork/cover-v2.jpg" alt="Against The Grain" />
+      <div class="blog-header-info">
         <h1>Against The Grain — Episode Dossiers</h1>
         <p>Two uncompromising perspectives. One difficult question. Full research briefs and audio.</p>
+      </div>
+      <div class="blog-header-actions">
+        <a class="spotify-badge-link" href="https://open.spotify.com/show/33IFvrRsPiArrtCpHE2QiK?si=67x3esEYQyWRtzOjV8MrcQ" target="_blank" rel="noopener noreferrer" aria-label="Listen to Against The Grain on Spotify">
+          <img class="spotify-badge" src="./assets/spotify-podcast-badge.svg" alt="Listen on Spotify" width="165" height="40" />
+        </a>
       </div>
     </div>
 
     <div class="blog-layout">
-      <aside class="sidebar">
-        <input id="episode-search" class="search-input" type="search" placeholder="Search episodes or topics..." />
-        <div id="episode-list" class="episode-list"></div>
+      <aside id="episode-sidebar" class="sidebar">
+        <button id="sidebar-toggle" class="btn sidebar-toggle" type="button" aria-expanded="false" aria-controls="sidebar-drawer">
+          <span>Browse Episodes</span>
+          <span class="sidebar-toggle-icon" aria-hidden="true">&#9662;</span>
+        </button>
+        <div id="sidebar-drawer" class="sidebar-drawer">
+          <input id="episode-search" class="search-input" type="search" placeholder="Search episodes or topics..." />
+          <div id="episode-list" class="episode-list"></div>
+        </div>
       </aside>
 
       <article id="article-content" class="article-card">

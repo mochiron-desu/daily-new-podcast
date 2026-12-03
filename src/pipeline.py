@@ -26,7 +26,11 @@ from .notifications import TelegramNotifier
 from .processor import master_episode_audio
 from .producer import NotebookLMAuthError, generate_ephemeral_audio
 from .publisher import PublisherBackend, build_publisher
-from .publisher.github_pages import merge_and_publish_show_rss, publish_dossier_to_github_pages
+from .publisher.github_pages import (
+    merge_and_publish_show_rss,
+    publish_dossier_to_github_pages,
+    push_staged_github_pages_bundle,
+)
 from .utils import ensure_dir, now_in_timezone
 
 logger = logging.getLogger(__name__)
@@ -417,10 +421,10 @@ async def _run_daily_pipeline_impl(
             episode_date=ep_date,
         )
 
-        # 6b. Update show-specific Spotify RSS feed & stage/push to GitHub Pages
+        # 6b. Update show-specific Spotify RSS feed & stage/push to GitHub Pages in a single commit
         if cfg.publisher_backend == "internet_archive" and published.media_url:
             ep_guid = f"{cfg.podcast.show_id.replace('_', '-')}-{date_str}"
-            merge_and_publish_show_rss(
+            staged_rss = merge_and_publish_show_rss(
                 base_dir=cfg.base_dir,
                 show_id_hint=cfg.podcast.show_id,
                 episode_guid=ep_guid,
@@ -429,8 +433,9 @@ async def _run_daily_pipeline_impl(
                 pub_date=now_in_timezone(cfg.schedule.timezone),
                 media_url=published.media_url,
                 audio_path=mastered_mp3,
+                auto_push=False,
             )
-            publish_dossier_to_github_pages(
+            staged_dossier = publish_dossier_to_github_pages(
                 base_dir=cfg.base_dir,
                 show_id_hint=cfg.podcast.show_id,
                 episode_date=date_str,
@@ -438,7 +443,19 @@ async def _run_daily_pipeline_impl(
                 title=published.title,
                 dossier_md_path=dossier.markdown_path,
                 category=topic.category if cfg.podcast.show_type == "debate" else "",
+                auto_push=False,
             )
+            staged_files = [p for p in (staged_rss, staged_dossier) if p is not None]
+            if staged_dossier is not None:
+                manifest_file = staged_dossier.parent / "manifest.json"
+                if manifest_file.is_file():
+                    staged_files.append(manifest_file)
+            if staged_files:
+                push_staged_github_pages_bundle(
+                    cfg.base_dir,
+                    staged_files,
+                    commit_message=f"chore(publish): {cfg.podcast.show_id} {date_str} feed and dossier",
+                )
 
         # 7. Persist episode & update continuity memory
         if cfg.podcast.show_type == "debate":

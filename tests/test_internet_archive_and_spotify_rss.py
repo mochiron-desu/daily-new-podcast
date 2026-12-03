@@ -300,3 +300,51 @@ def test_publish_dossier_to_github_pages(tmp_path: Path, monkeypatch):
     assert len(data["episodes"]) == 1
     assert data["episodes"][0]["date"] == "2026-12-02"
     assert data["episodes"][0]["file"] == "dossier_2026-12-02.md"
+
+
+def test_push_staged_github_pages_bundle_single_commit(tmp_path: Path, monkeypatch):
+    from src.publisher.github_pages import push_staged_github_pages_bundle
+
+    monkeypatch.setenv("GITHUB_PAGES_AUTO_PUSH", "true")
+    monkeypatch.setenv("GITHUB_TOKEN", "ghp_testtoken")
+    monkeypatch.setenv("GITHUB_PAGES_REPO", "owner/repo")
+    monkeypatch.setenv("GITHUB_PAGES_BRANCH", "master")
+
+    feed = tmp_path / "docs" / "podcasts" / "morning-briefing.xml"
+    feed.parent.mkdir(parents=True)
+    feed.write_bytes(b"<rss>updated</rss>")
+
+    dossier = tmp_path / "docs" / "dossiers" / "morning-briefing" / "dossier_2026-12-03.md"
+    dossier.parent.mkdir(parents=True)
+    dossier.write_text("# Brief", encoding="utf-8")
+
+    manifest = dossier.parent / "manifest.json"
+    manifest.write_text('{"episodes": []}', encoding="utf-8")
+
+    get_responses = [
+        MagicMock(status_code=200, json=lambda: {"object": {"sha": "headsha1"}}),
+        MagicMock(status_code=200, json=lambda: {"tree": {"sha": "basetree1"}}),
+    ]
+    post_responses = [
+        MagicMock(status_code=201, json=lambda: {"sha": "blob1"}),
+        MagicMock(status_code=201, json=lambda: {"sha": "blob2"}),
+        MagicMock(status_code=201, json=lambda: {"sha": "blob3"}),
+        MagicMock(status_code=201, json=lambda: {"sha": "newtree1"}),
+        MagicMock(status_code=201, json=lambda: {"sha": "newcommit1"}),
+    ]
+    patch_mock = MagicMock(return_value=MagicMock(status_code=200))
+
+    monkeypatch.setattr("src.publisher.github_pages.httpx.get", MagicMock(side_effect=get_responses))
+    post_mock = MagicMock(side_effect=post_responses)
+    monkeypatch.setattr("src.publisher.github_pages.httpx.post", post_mock)
+    monkeypatch.setattr("src.publisher.github_pages.httpx.patch", patch_mock)
+
+    ok = push_staged_github_pages_bundle(
+        tmp_path,
+        [feed, dossier, manifest],
+        commit_message="chore(publish): morning-briefing 2026-12-03 feed and dossier",
+    )
+    assert ok is True
+    assert post_mock.call_count == 5  # 3 blobs + 1 tree + 1 commit
+    patch_mock.assert_called_once()
+    assert patch_mock.call_args.kwargs["json"]["sha"] == "newcommit1"

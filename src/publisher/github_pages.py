@@ -115,6 +115,144 @@ def _push_file_via_github_api(
     return True
 
 
+def _push_files_via_github_api_commit(
+    *,
+    repo: str,
+    branch: str,
+    files: dict[str, bytes],
+    commit_message: str,
+    token: str,
+) -> bool:
+    """Create a single atomic commit updating multiple files via the GitHub Git Data API."""
+    if not files:
+        return False
+
+    headers = {
+        "Authorization": f"Bearer {token}",
+        "Accept": "application/vnd.github+json",
+        "X-GitHub-Api-Version": "2022-11-28",
+    }
+    base_url = f"https://api.github.com/repos/{repo}"
+
+    ref_resp = httpx.get(f"{base_url}/git/ref/heads/{branch}", headers=headers, timeout=20.0)
+    ref_resp.raise_for_status()
+    head_sha = ref_resp.json()["object"]["sha"]
+
+    commit_resp = httpx.get(f"{base_url}/git/commits/{head_sha}", headers=headers, timeout=20.0)
+    commit_resp.raise_for_status()
+    base_tree_sha = commit_resp.json()["tree"]["sha"]
+
+    tree_entries: list[dict[str, str]] = []
+    for repo_path, content_bytes in files.items():
+        blob_resp = httpx.post(
+            f"{base_url}/git/blobs",
+            headers=headers,
+            json={
+                "content": base64.b64encode(content_bytes).decode("ascii"),
+                "encoding": "base64",
+            },
+            timeout=30.0,
+        )
+        blob_resp.raise_for_status()
+        tree_entries.append(
+            {
+                "path": repo_path,
+                "mode": "100644",
+                "type": "blob",
+                "sha": blob_resp.json()["sha"],
+            }
+        )
+
+    tree_resp = httpx.post(
+        f"{base_url}/git/trees",
+        headers=headers,
+        json={"base_tree": base_tree_sha, "tree": tree_entries},
+        timeout=20.0,
+    )
+    tree_resp.raise_for_status()
+    new_tree_sha = tree_resp.json()["sha"]
+
+    if new_tree_sha == base_tree_sha:
+        logger.info("No remote changes to commit for %s@%s.", repo, branch)
+        return False
+
+    new_commit_resp = httpx.post(
+        f"{base_url}/git/commits",
+        headers=headers,
+        json={
+            "message": commit_message,
+            "tree": new_tree_sha,
+            "parents": [head_sha],
+        },
+        timeout=20.0,
+    )
+    new_commit_resp.raise_for_status()
+    new_commit_sha = new_commit_resp.json()["sha"]
+
+    patch_resp = httpx.patch(
+        f"{base_url}/git/refs/heads/{branch}",
+        headers=headers,
+        json={"sha": new_commit_sha},
+        timeout=20.0,
+    )
+    patch_resp.raise_for_status()
+    logger.info(
+        "Pushed %d files in a single commit (%s) to %s@%s via Git Data API.",
+        len(files),
+        new_commit_sha[:7],
+        repo,
+        branch,
+    )
+    return True
+
+
+def push_staged_github_pages_bundle(
+    base_dir: Path,
+    file_paths: list[Path],
+    *,
+    commit_message: str,
+) -> bool:
+    """Commit and push multiple staged docs/ files in a single commit."""
+    if os.getenv("GITHUB_PAGES_AUTO_PUSH", "false").lower() not in {"1", "true", "yes"}:
+        logger.info("GITHUB_PAGES_AUTO_PUSH is disabled; skipping push for %d staged files.", len(file_paths))
+        return False
+
+    existing = [p for p in file_paths if p and p.is_file()]
+    if not existing:
+        return False
+
+    gh_cfg = _github_api_config()
+    if gh_cfg is not None:
+        token, repo, branch = gh_cfg
+        files_map: dict[str, bytes] = {}
+        for path in existing:
+            rel_path = path.resolve().relative_to(base_dir.resolve()).as_posix()
+            files_map[rel_path] = path.read_bytes()
+        return _push_files_via_github_api_commit(
+            repo=repo,
+            branch=branch,
+            files=files_map,
+            commit_message=commit_message,
+            token=token,
+        )
+
+    if not (base_dir / ".git").exists():
+        logger.warning("No .git directory and no GITHUB_TOKEN configured; cannot auto-push bundle.")
+        return False
+
+    rel_paths = [p.resolve().relative_to(base_dir.resolve()).as_posix() for p in existing]
+    subprocess.run(["git", "add", *rel_paths], cwd=str(base_dir), check=True)
+    diff = subprocess.run(["git", "diff", "--cached", "--quiet"], cwd=str(base_dir))
+    if diff.returncode == 0:
+        logger.info("No staged GitHub Pages changes to commit.")
+        return False
+
+    subprocess.run(["git", "commit", "-m", commit_message], cwd=str(base_dir), check=True)
+    subprocess.run(["git", "push"], cwd=str(base_dir), check=True)
+    logger.info("Pushed %d staged GitHub Pages files in a single commit.", len(rel_paths))
+    return True
+
+
 def push_github_pages(
     base_dir: Path,
     show: ShowDefinition,
@@ -234,6 +372,7 @@ def merge_and_publish_show_rss(
     pub_date: datetime,
     media_url: str,
     audio_path: Path,
+    auto_push: bool = True,
 ) -> Path | None:
     """Merge a newly published episode into the show's RSS feed, validate, stage, and push."""
     resolved = _resolve_show_from_registry(base_dir, show_id_hint)
@@ -282,7 +421,8 @@ def merge_and_publish_show_rss(
         logger.warning("RSS feed validation warnings/errors for %s: %s", show.id, validation.errors)
 
     staged = stage_show_for_github_pages(base_dir, show, xml_bytes)
-    push_github_pages(base_dir, show)
+    if auto_push:
+        push_github_pages(base_dir, show)
     return staged
 
 
@@ -296,6 +436,7 @@ def publish_dossier_to_github_pages(
     dossier_md_path: Path,
     category: str = "",
     docs_dir_name: str = "docs",
+    auto_push: bool = True,
 ) -> Path | None:
     """Stage a show's Markdown dossier and manifest into docs/dossiers/<show_id>/ and push if enabled."""
     if not dossier_md_path.is_file():
@@ -356,8 +497,8 @@ def publish_dossier_to_github_pages(
     manifest_text = json.dumps({"episodes": sorted_entries}, indent=2, ensure_ascii=False) + "\n"
     atomic_write_text(manifest_path, manifest_text)
 
-    if os.getenv("GITHUB_PAGES_AUTO_PUSH", "false").lower() not in {"1", "true", "yes"}:
-        logger.info("GITHUB_PAGES_AUTO_PUSH is disabled; staged dossier at %s", target_md)
+    if not auto_push or os.getenv("GITHUB_PAGES_AUTO_PUSH", "false").lower() not in {"1", "true", "yes"}:
+        logger.info("GITHUB_PAGES_AUTO_PUSH is disabled or deferred; staged dossier at %s", target_md)
         return target_md
 
     msg = f"docs(dossier): publish {show.id} {episode_date}"
