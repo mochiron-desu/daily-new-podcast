@@ -1,6 +1,14 @@
 {
   "episodes": [
     {
+      "date": "2026-12-04",
+      "guid": "against-the-grain-2026-12-04",
+      "title": "Pragmatic Encroachment: Do Our Practical Interests Affect What We Know? — 2026-12-04",
+      "file": "dossier_2026-12-04_pragmatic-encroachment.md",
+      "category": "cognitive_ethics",
+      "transcript_url": "https://mochiron-desu.github.io/daily-new-podcast/transcripts/against-the-grain/2026-12-04.vtt"
+    },
+    {
       "date": "2026-12-03",
       "guid": "against-the-grain-2026-12-03",
       "title": "Racism: What Makes Something Racist? — 2026-12-03",
