@@ -1,6 +1,14 @@
 {
   "episodes": [
     {
+      "date": "2026-12-05",
+      "guid": "against-the-grain-2026-12-05",
+      "title": "Vegetarianism and Veganism: The Ethics of Eating Animals — 2026-12-05",
+      "file": "dossier_2026-12-05_vegetarianism-veganism.md",
+      "category": "ethics",
+      "transcript_url": "https://mochiron-desu.github.io/daily-new-podcast/transcripts/against-the-grain/2026-12-05.vtt"
+    },
+    {
       "date": "2026-12-04",
       "guid": "against-the-grain-2026-12-04",
       "title": "Pragmatic Encroachment: Do Our Practical Interests Affect What We Know? — 2026-12-04",
