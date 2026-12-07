@@ -1,6 +1,14 @@
 {
   "episodes": [
     {
+      "date": "2026-12-07",
+      "guid": "against-the-grain-2026-12-07",
+      "title": "The Ship of Theseus: What Makes an Object the Same Object Over Time? — 2026-12-07",
+      "file": "dossier_2026-12-07_ship-of-theseus.md",
+      "category": "philosophy",
+      "transcript_url": "https://mochiron-desu.github.io/daily-new-podcast/transcripts/against-the-grain/2026-12-07.vtt"
+    },
+    {
       "date": "2026-12-06",
       "guid": "against-the-grain-2026-12-06",
       "title": "Causation: What Are Causes? — 2026-12-06",
