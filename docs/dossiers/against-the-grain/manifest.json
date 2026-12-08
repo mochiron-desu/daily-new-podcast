@@ -1,6 +1,14 @@
 {
   "episodes": [
     {
+      "date": "2026-12-08",
+      "guid": "against-the-grain-2026-12-08",
+      "title": "Avicenna’s ‘Proof’ for the Existence of God — 2026-12-08",
+      "file": "dossier_2026-12-08_avicennas-proof.md",
+      "category": "philosophy",
+      "transcript_url": "https://mochiron-desu.github.io/daily-new-podcast/transcripts/against-the-grain/2026-12-08.vtt"
+    },
+    {
       "date": "2026-12-07",
       "guid": "against-the-grain-2026-12-07",
       "title": "The Ship of Theseus: What Makes an Object the Same Object Over Time? — 2026-12-07",
