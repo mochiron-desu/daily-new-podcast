@@ -1,6 +1,14 @@
 {
   "episodes": [
     {
+      "date": "2026-12-09",
+      "guid": "against-the-grain-2026-12-09",
+      "title": "Lying, Misleading, and Bullshitting — 2026-12-09",
+      "file": "dossier_2026-12-09_lying.md",
+      "category": "philosophy",
+      "transcript_url": "https://mochiron-desu.github.io/daily-new-podcast/transcripts/against-the-grain/2026-12-09.vtt"
+    },
+    {
       "date": "2026-12-08",
       "guid": "against-the-grain-2026-12-08",
       "title": "Avicenna’s ‘Proof’ for the Existence of God — 2026-12-08",
