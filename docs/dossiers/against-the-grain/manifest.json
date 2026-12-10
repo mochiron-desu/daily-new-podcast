@@ -1,6 +1,14 @@
 {
   "episodes": [
     {
+      "date": "2026-12-10",
+      "guid": "against-the-grain-2026-12-10",
+      "title": "Mindreading: Understanding Others’ Thoughts and Feelings — 2026-12-10",
+      "file": "dossier_2026-12-10_mindreading.md",
+      "category": "cognitive_ethics",
+      "transcript_url": "https://mochiron-desu.github.io/daily-new-podcast/transcripts/against-the-grain/2026-12-10.vtt"
+    },
+    {
       "date": "2026-12-09",
       "guid": "against-the-grain-2026-12-09",
       "title": "Lying, Misleading, and Bullshitting — 2026-12-09",
