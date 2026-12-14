@@ -183,28 +183,30 @@
   }
 
   async function initLandingPage() {
-    const cards = document.querySelectorAll("[data-show-card]");
-    for (const card of cards) {
-      const rssUrl = card.getAttribute("data-rss-url");
-      const target = card.querySelector("[data-latest-episode]");
-      if (!rssUrl || !target) continue;
-      try {
-        const episodes = await fetchRssEpisodes(rssUrl);
-        if (!episodes.length) {
-          target.innerHTML = '<div class="empty-state">No episodes published yet.</div>';
-          continue;
+    const cards = Array.from(document.querySelectorAll("[data-show-card]"));
+    await Promise.all(
+      cards.map(async (card) => {
+        const rssUrl = card.getAttribute("data-rss-url");
+        const target = card.querySelector("[data-latest-episode]");
+        if (!rssUrl || !target) return;
+        try {
+          const episodes = await fetchRssEpisodes(rssUrl);
+          if (!episodes.length) {
+            target.innerHTML = '<div class="empty-state">No episodes published yet.</div>';
+            return;
+          }
+          const latest = episodes[0];
+          const dateLabel = formatDisplayDate(latest.dateStr, latest.pubDate);
+          target.innerHTML = `
+            <div class="latest-label">Latest Episode · ${escapeHtml(dateLabel)}${latest.duration ? " · " + escapeHtml(latest.duration) : ""}</div>
+            <div class="latest-title">${escapeHtml(latest.title)}</div>
+            ${latest.audioUrl ? `<audio controls preload="none" src="${escapeHtml(latest.audioUrl)}"></audio>` : ""}
+          `;
+        } catch (err) {
+          target.innerHTML = `<div class="empty-state">Could not load feed (${escapeHtml(err.message)}).</div>`;
         }
-        const latest = episodes[0];
-        const dateLabel = formatDisplayDate(latest.dateStr, latest.pubDate);
-        target.innerHTML = `
-          <div class="latest-label">Latest Episode · ${escapeHtml(dateLabel)}${latest.duration ? " · " + escapeHtml(latest.duration) : ""}</div>
-          <div class="latest-title">${escapeHtml(latest.title)}</div>
-          ${latest.audioUrl ? `<audio controls preload="none" src="${escapeHtml(latest.audioUrl)}"></audio>` : ""}
-        `;
-      } catch (err) {
-        target.innerHTML = `<div class="empty-state">Could not load feed (${escapeHtml(err.message)}).</div>`;
-      }
-    }
+      })
+    );
   }
 
   async function initShowBlog(config) {
@@ -264,6 +266,117 @@
 
     merged.sort((a, b) => (b.dateStr || "").localeCompare(a.dateStr || ""));
 
+    // Build date -> episode indices lookup for the desktop calendar
+    const dateMap = new Map();
+    merged.forEach((ep, idx) => {
+      if (ep.dateStr && /^\d{4}-\d{2}-\d{2}$/.test(ep.dateStr)) {
+        if (!dateMap.has(ep.dateStr)) dateMap.set(ep.dateStr, []);
+        dateMap.get(ep.dateStr).push(idx);
+      }
+    });
+
+    const validDates = Array.from(dateMap.keys()).sort();
+    const minYm = validDates.length ? validDates[0].slice(0, 7) : "";
+    const maxYm = validDates.length ? validDates[validDates.length - 1].slice(0, 7) : "";
+
+    let calendarEl = document.getElementById("episode-calendar");
+    const drawerEl = document.getElementById("sidebar-drawer");
+    if (!calendarEl && drawerEl && validDates.length) {
+      calendarEl = document.createElement("div");
+      calendarEl.id = "episode-calendar";
+      calendarEl.className = "calendar-widget";
+      calendarEl.setAttribute("aria-label", "Episode calendar");
+      drawerEl.insertBefore(calendarEl, drawerEl.firstChild);
+    }
+
+    let viewYear = 0;
+    let viewMonth = 0;
+    if (maxYm) {
+      const [y, m] = maxYm.split("-").map(Number);
+      viewYear = y;
+      viewMonth = m - 1;
+    }
+
+    function renderCalendar() {
+      if (!calendarEl || !viewYear) return;
+      const ym = `${viewYear}-${String(viewMonth + 1).padStart(2, "0")}`;
+      const monthLabel = new Date(Date.UTC(viewYear, viewMonth, 1)).toLocaleDateString("en-US", {
+        month: "long",
+        year: "numeric",
+        timeZone: "UTC",
+      });
+      const firstDow = new Date(Date.UTC(viewYear, viewMonth, 1)).getUTCDay();
+      const daysInMonth = new Date(Date.UTC(viewYear, viewMonth + 1, 0)).getUTCDate();
+      const selectedDate = merged[selectedIndex] ? merged[selectedIndex].dateStr : "";
+      const canPrev = minYm && ym > minYm;
+      const canNext = maxYm && ym < maxYm;
+
+      const weekdays = ["Su", "Mo", "Tu", "We", "Th", "Fr", "Sa"]
+        .map((d) => `<span class="cal-weekday" aria-hidden="true">${d}</span>`)
+        .join("");
+
+      let cells = "";
+      for (let i = 0; i < firstDow; i++) {
+        cells += '<span class="cal-day cal-empty" aria-hidden="true"></span>';
+      }
+
+      for (let day = 1; day <= daysInMonth; day++) {
+        const iso = `${ym}-${String(day).padStart(2, "0")}`;
+        const indices = dateMap.get(iso);
+        if (indices && indices.length) {
+          const isSelected = iso === selectedDate;
+          const hasDossier = indices.some((i) => merged[i].dossier);
+          const countBadge = indices.length > 1 ? `<span class="cal-count">${indices.length}</span>` : "";
+          const cls = [
+            "cal-day",
+            "cal-has-ep",
+            hasDossier ? "cal-has-dossier" : "",
+            isSelected ? "is-selected" : "",
+          ]
+            .filter(Boolean)
+            .join(" ");
+          const label = `${formatDisplayDate(iso)} (${indices.length} episode${indices.length > 1 ? "s" : ""})`;
+          cells += `<button type="button" class="${cls}" data-cal-date="${iso}" aria-label="${escapeHtml(label)}" aria-pressed="${isSelected ? "true" : "false"}">${day}${countBadge}</button>`;
+        } else {
+          cells += `<span class="cal-day cal-muted">${day}</span>`;
+        }
+      }
+
+      calendarEl.innerHTML = `
+        <div class="cal-header">
+          <button type="button" class="cal-nav" data-cal-nav="-1" aria-label="Previous month" ${canPrev ? "" : "disabled"}>&lsaquo;</button>
+          <span class="cal-month-label">${escapeHtml(monthLabel)}</span>
+          <button type="button" class="cal-nav" data-cal-nav="1" aria-label="Next month" ${canNext ? "" : "disabled"}>&rsaquo;</button>
+        </div>
+        <div class="cal-grid">
+          ${weekdays}
+          ${cells}
+        </div>
+      `;
+
+      calendarEl.querySelectorAll("[data-cal-nav]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const delta = Number(btn.getAttribute("data-cal-nav"));
+          const next = new Date(Date.UTC(viewYear, viewMonth + delta, 1));
+          viewYear = next.getUTCFullYear();
+          viewMonth = next.getUTCMonth();
+          renderCalendar();
+        });
+      });
+
+      calendarEl.querySelectorAll("[data-cal-date]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const iso = btn.getAttribute("data-cal-date");
+          const indices = dateMap.get(iso);
+          if (!indices || !indices.length) return;
+          if (searchEl && searchEl.value) {
+            searchEl.value = "";
+          }
+          selectEpisode(indices[0]);
+        });
+      });
+    }
+
     let selectedIndex = 0;
     const urlDate = new URLSearchParams(window.location.search).get("date");
     if (urlDate) {
@@ -276,7 +389,18 @@
       const ep = merged[idx];
       if (!ep) return;
 
+      if (ep.dateStr && /^\d{4}-\d{2}-\d{2}$/.test(ep.dateStr)) {
+        const [y, m] = ep.dateStr.split("-").map(Number);
+        viewYear = y;
+        viewMonth = m - 1;
+      }
+
+      renderCalendar();
       renderList(searchEl ? searchEl.value : "");
+      const activeBtn = listEl.querySelector(".episode-item.active");
+      if (activeBtn) {
+        activeBtn.scrollIntoView({ block: "nearest" });
+      }
 
       const dateLabel = formatDisplayDate(ep.dateStr, ep.pubDate);
       const bannerHtml = `
