@@ -214,8 +214,22 @@ class InternetArchivePublisher(PublisherBackend):
             permalink_url=f"https://archive.org/details/{self.cfg.identifier}",
         )
 
-    async def verify_direct_url(self, url: str, expected_size: int | None = None) -> bool:
+    async def verify_direct_url(
+        self,
+        url: str,
+        expected_size: int | None = None,
+        initial_delay_seconds: float | None = None,
+    ) -> bool:
         """Verify that the direct IA download URL resolves without auth."""
+        delay_before_first = (
+            min(5.0, self.base_backoff_seconds * 2.5)
+            if initial_delay_seconds is None
+            else max(0.0, initial_delay_seconds)
+        )
+        if delay_before_first > 0:
+            await asyncio.sleep(delay_before_first)
+
+        last_reason = "unknown"
         async with httpx.AsyncClient(
             timeout=self.timeout_seconds,
             follow_redirects=True,
@@ -234,14 +248,19 @@ class InternetArchivePublisher(PublisherBackend):
                                     expected_size,
                                 )
                         return True
-                    if resp.status_code in {404, 503, 429} and attempt < self.max_retries:
+                    last_reason = f"HTTP {resp.status_code}"
+                    if resp.status_code in {404, 429, 500, 502, 503, 504} and attempt < self.max_retries:
                         await asyncio.sleep(self.base_backoff_seconds * (2 ** (attempt - 1)))
                         continue
+                    logger.info("IA HEAD verification for %s ended with %s", url, last_reason)
                     return False
-                except httpx.HTTPError:
+                except httpx.HTTPError as exc:
+                    last_reason = f"{type(exc).__name__}: {exc}"
                     if attempt >= self.max_retries:
+                        logger.info("IA HEAD verification for %s failed: %s", url, last_reason)
                         return False
                     await asyncio.sleep(self.base_backoff_seconds * (2 ** (attempt - 1)))
+        logger.info("IA HEAD verification for %s exhausted retries (%s)", url, last_reason)
         return False
 
     async def publish(
