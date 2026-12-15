@@ -1,6 +1,14 @@
 {
   "episodes": [
     {
+      "date": "2026-12-15",
+      "guid": "against-the-grain-2026-12-15",
+      "title": "Philosophical Counseling: Using Philosophy to Address Life’s Challenges — 2026-12-15",
+      "file": "dossier_2026-12-15_philosophical-counseling.md",
+      "category": "philosophy",
+      "transcript_url": "https://mochiron-desu.github.io/daily-new-podcast/transcripts/against-the-grain/2026-12-15.vtt"
+    },
+    {
       "date": "2026-12-14",
       "guid": "against-the-grain-2026-12-14",
       "title": "Theism and Atheism: Reasons for Belief and Disbelief — 2026-12-14",
