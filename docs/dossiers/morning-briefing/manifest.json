@@ -1,6 +1,13 @@
 {
   "episodes": [
     {
+      "date": "2026-12-18",
+      "guid": "daily-news-2026-12-18",
+      "title": "Daily Brief — 2026-12-18",
+      "file": "dossier_2026-12-18.md",
+      "transcript_url": "https://mochiron-desu.github.io/daily-new-podcast/transcripts/morning-briefing/2026-12-18.vtt"
+    },
+    {
       "date": "2026-12-17",
       "guid": "daily-news-2026-12-17",
       "title": "Daily Brief — 2026-12-17",
