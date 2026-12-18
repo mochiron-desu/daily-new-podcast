@@ -13,6 +13,14 @@ from opentelemetry import trace
 
 from .config import AppConfig
 from .harvester import build_dossier, build_weekly_dossier, harvest_feeds
+from .harvester.chronicle_dossier import build_chronicle_dossier
+from .harvester.chronicle_engine import (
+    CATEGORY_DISPLAY_NAMES,
+    ensure_chronicle_bank_fresh,
+    harvest_category_topics,
+    load_chronicle_topics,
+    select_today_chronicle_topic,
+)
 from .harvester.debate_dossier import build_debate_dossier
 from .harvester.topic_engine import (
     DebateTopic,
@@ -27,6 +35,7 @@ from .memory import (
     build_weekly_synthesis_prompt,
     match_developing_arcs,
 )
+from .memory.chronicle_prompt import build_chronicle_prompt
 from .memory.debate_prompt import build_debate_prompt
 from .notifications import TelegramNotifier
 from .processor import master_episode_audio, transcribe_audio_to_vtt
@@ -206,6 +215,22 @@ async def _run_daily_pipeline_impl(
             show_title=cfg.podcast.show_title,
         )
 
+    if not force and cfg.schedule.run_days:
+        today_weekday = ep_date.strftime("%A").lower()
+        if today_weekday not in cfg.schedule.run_days:
+            logger.info(
+                "Skipping run for %s (%s): scheduled run_days=%s.",
+                date_str,
+                today_weekday,
+                list(cfg.schedule.run_days),
+            )
+            return PipelineResult(
+                episode_date=date_str,
+                status="skipped_off_day",
+                title=episode_title,
+                node_id=node_id,
+            )
+
     if not force:
         local_ep = state_db.get_episode_by_date(ep_date)
         if local_ep is not None and local_ep.status == "published":
@@ -286,7 +311,61 @@ async def _run_daily_pipeline_impl(
             )
 
         # Ingestion & Dossier Compilation
-        if cfg.podcast.show_type == "debate":
+        if cfg.podcast.show_type == "chronicle":
+            topics_dir = cfg.podcast.topics_dir or (cfg.base_dir / "topics" / cfg.podcast.show_id)
+            try:
+                ensure_chronicle_bank_fresh(topics_dir, state_db, min_unplayed_per_category=4)
+            except Exception as refresh_exc:
+                logger.warning("Chronicle topic auto-replenish warning: %s", refresh_exc)
+
+            available_chronicle_topics = load_chronicle_topics(topics_dir)
+            if not available_chronicle_topics:
+                for cat in CATEGORY_DISPLAY_NAMES:
+                    available_chronicle_topics.extend(harvest_category_topics(cat, limit=5))
+            if not available_chronicle_topics:
+                raise RuntimeError("No chronicle topics could be loaded or harvested.")
+
+            chronicle_topic = select_today_chronicle_topic(
+                available_chronicle_topics,
+                state_db,
+                ep_date,
+                topics_dir=topics_dir,
+            )
+            logger.info(
+                "Selected chronicle topic: '%s' (category=%s, source=%s)",
+                chronicle_topic.title,
+                chronicle_topic.category,
+                chronicle_topic.source_name,
+            )
+            episode_title = cfg.podcast.episode_title_template.format(
+                date=date_str,
+                topic=chronicle_topic.title,
+            )
+            dossier = build_chronicle_dossier(
+                topic=chronicle_topic,
+                episode_date=ep_date,
+                show_title=cfg.podcast.show_title,
+                dossiers_dir=cfg.storage.dossiers_dir,
+            )
+            prompt_text, prompt_path = build_chronicle_prompt(
+                episode_date=ep_date,
+                show_title=cfg.podcast.show_title,
+                topic=chronicle_topic,
+                prompts_dir=cfg.storage.prompts_dir,
+                audio_format=cfg.podcast.audio_format,
+                audio_length=cfg.podcast.audio_length,
+            )
+            cat_label = CATEGORY_DISPLAY_NAMES.get(
+                chronicle_topic.category, chronicle_topic.category.replace("_", " ").title()
+            )
+            description = (
+                f"{cfg.podcast.show_title} ({ep_date.strftime('%b %d, %Y')}) - {cat_label}\n"
+                f"{chronicle_topic.title}\n"
+                f"{chronicle_topic.summary[:260]}"
+            ).strip()[:495]
+            clusters = []
+            matched_arcs = []
+        elif cfg.podcast.show_type == "debate":
             topics_dir = cfg.podcast.topics_dir or (cfg.base_dir / "topics")
             # Auto-replenish from the web if unplayed topics run low
             try:
@@ -418,7 +497,15 @@ async def _run_daily_pipeline_impl(
                 prompt_path=str(prompt_path),
             )
 
-        if cfg.podcast.show_type == "debate":
+        if cfg.podcast.show_type == "chronicle":
+            await _notify(
+                "Chronicle Dossier Ready",
+                f"Subject: *{chronicle_topic.title}*\n"
+                f"Category: `{chronicle_topic.category}`\n"
+                f"Source: {chronicle_topic.source_name}",
+                status="info",
+            )
+        elif cfg.podcast.show_type == "debate":
             await _notify(
                 "Debate Dossier Ready",
                 f"Topic: *{topic.title}*\nCategory: `{topic.category}`\nQuestion: {topic.question}",
@@ -528,9 +615,13 @@ async def _run_daily_pipeline_impl(
                 title=published.title,
                 dossier_md_path=dossier.markdown_path,
                 category=(
-                    topic.category
-                    if cfg.podcast.show_type == "debate"
-                    else ("Weekly Synthesis" if is_weekly else "")
+                    chronicle_topic.category
+                    if cfg.podcast.show_type == "chronicle"
+                    else (
+                        topic.category
+                        if cfg.podcast.show_type == "debate"
+                        else ("Weekly Synthesis" if is_weekly else "")
+                    )
                 ),
                 transcript_url=transcript_public_url,
                 auto_push=False,
@@ -548,7 +639,29 @@ async def _run_daily_pipeline_impl(
                 )
 
         # 7. Persist episode & update continuity memory
-        if cfg.podcast.show_type == "debate":
+        if cfg.podcast.show_type == "chronicle":
+            state_db.upsert_episode(
+                episode_date=ep_date,
+                title=published.title,
+                status="published",
+                source_node=node_id,
+                audio_path=str(mastered_mp3),
+                remote_media_url=published.media_url,
+                summary_text=description,
+                topics_covered=[chronicle_topic.title],
+            )
+            state_db.record_topic_aired(
+                topic_id=chronicle_topic.id,
+                category=chronicle_topic.category,
+                title=chronicle_topic.title,
+                episode_date=ep_date,
+                source_url=chronicle_topic.source_urls[0] if chronicle_topic.source_urls else "",
+            )
+            summary_preview = (
+                f"• [{chronicle_topic.category}] {chronicle_topic.title}\n"
+                f"• Source: {chronicle_topic.source_name}"
+            )
+        elif cfg.podcast.show_type == "debate":
             state_db.upsert_episode(
                 episode_date=ep_date,
                 title=published.title,

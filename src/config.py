@@ -60,6 +60,7 @@ class ScheduleConfig:
     failover_cutoff_minutes: int = 20
     lock_ttl_seconds: int = 2400
     http_timeout_seconds: float = 10.0
+    run_days: tuple[str, ...] = ()
 
     @property
     def primary_hour_minute(self) -> tuple[int, int]:
@@ -425,6 +426,11 @@ def load_config(
         lock_ttl_seconds=int(sched_raw.get("lock_ttl_seconds", ScheduleConfig.lock_ttl_seconds)),
         http_timeout_seconds=float(
             sched_raw.get("http_timeout_seconds", ScheduleConfig.http_timeout_seconds)
+        ),
+        run_days=tuple(
+            str(d).strip().lower()
+            for d in (sched_raw.get("run_days") or [])
+            if str(d).strip()
         ),
     )
     _ = schedule.primary_hour_minute  # Validate HH:MM early

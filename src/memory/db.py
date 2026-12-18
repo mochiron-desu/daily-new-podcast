@@ -751,3 +751,16 @@ class StateDB:
             rows = conn.execute("SELECT DISTINCT topic_id FROM topic_history").fetchall()
         return {str(r["topic_id"]) for r in rows}
 
+    def get_last_aired_topic_category(self) -> str | None:
+        """Return the category of the most recently aired topic, or None if none aired yet."""
+        with self._connect() as conn:
+            row = conn.execute(
+                """
+                SELECT category
+                FROM topic_history
+                ORDER BY episode_date DESC, aired_at DESC
+                LIMIT 1
+                """
+            ).fetchone()
+        return str(row["category"]) if row and row["category"] else None
+

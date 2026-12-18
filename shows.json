@@ -32,6 +32,22 @@
       "itunes_type": "episodic",
       "artwork_path": "assets/against_the_grain/cover-v2.jpg",
       "config_path": "configs/against_the_grain.yaml"
+    },
+    {
+      "id": "the-hollow-hours",
+      "name": "The Hollow Hours",
+      "archive_identifier": "the-hollow-hours-podcast",
+      "feed_filename": "the-hollow-hours.xml",
+      "title": "The Hollow Hours",
+      "description": "Long-form investigations into historical horror, folklore, cold cases, missing persons, and documented historical mysteries.",
+      "language": "en",
+      "author": "Mochiron Desu",
+      "owner_email": "mochiron.desu6942@gmail.com",
+      "category": "History",
+      "explicit": false,
+      "itunes_type": "episodic",
+      "artwork_path": "assets/the_hollow_hours/cover.jpg",
+      "config_path": "configs/the_hollow_hours.yaml"
     }
   ]
 }

@@ -1,0 +1,27 @@
+podcast:
+  show_id: "the_hollow_hours"
+  show_type: "chronicle"
+  show_title: "The Hollow Hours"
+  show_tagline: "Folklore, cold cases, and documented mysteries."
+  show_description: "Long-form investigations into historical horror, folklore, cold cases, missing persons, and documented historical mysteries."
+  author: "Mochiron Desu"
+  language: "en"
+  episode_title_template: "{topic} — {date}"
+  audio_format: "deep-dive"   # deep-dive | brief | critique | debate
+  audio_length: "long"        # short | default | long
+  mp3_bitrate: "192k"
+  sample_rate: 44100
+  target_lufs: -16.0
+  cover_art_path: "assets/the_hollow_hours/cover.jpg"
+  topics_dir: "topics/the_hollow_hours"
+  notebook_generation_timeout_seconds: 1800
+  source_ready_timeout_seconds: 180
+  delete_notebook_on_error: true
+
+schedule:
+  timezone: "Asia/Kolkata"
+  primary_run_time: "21:00"   # 9:00 PM IST
+  run_days: ["tuesday", "friday"]  # Twice weekly on Tuesdays and Fridays
+  failover_cutoff_minutes: 20
+  lock_ttl_seconds: 2400
+  http_timeout_seconds: 10.0
