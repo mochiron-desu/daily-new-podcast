@@ -26,6 +26,9 @@ def _escape_markdown(text: str) -> str:
     return text.replace("_", "\\_").replace("*", "\\*").replace("`", "\\`")
 
 
+_TELEGRAM_MAX_UPLOAD_BYTES = 49 * 1024 * 1024
+
+
 class TelegramNotifier:
     """Async best-effort stage logger using Telegram Bot API."""
 
@@ -108,6 +111,14 @@ class TelegramNotifier:
         """Send an audio file (.mp3) via Telegram Bot API sendAudio."""
         if not self.enabled or not audio_path.is_file():
             return False
+        size_bytes = audio_path.stat().st_size
+        if size_bytes > _TELEGRAM_MAX_UPLOAD_BYTES:
+            logger.info(
+                "Skipping Telegram sendAudio (%s is %.1f MB, exceeds Telegram 50 MB Bot API limit).",
+                audio_path.name,
+                size_bytes / (1024 * 1024),
+            )
+            return False
 
         url = f"https://api.telegram.org/bot{self.cfg.bot_token}/sendAudio"
         data: dict[str, Any] = {"chat_id": self.cfg.chat_id}
@@ -139,6 +150,14 @@ class TelegramNotifier:
     ) -> bool:
         """Send a document file (.pdf, .txt, .md) via Telegram Bot API sendDocument."""
         if not self.enabled or not document_path.is_file():
+            return False
+        size_bytes = document_path.stat().st_size
+        if size_bytes > _TELEGRAM_MAX_UPLOAD_BYTES:
+            logger.info(
+                "Skipping Telegram sendDocument (%s is %.1f MB, exceeds Telegram 50 MB Bot API limit).",
+                document_path.name,
+                size_bytes / (1024 * 1024),
+            )
             return False
 
         url = f"https://api.telegram.org/bot{self.cfg.bot_token}/sendDocument"
