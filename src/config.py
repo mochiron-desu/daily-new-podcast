@@ -179,6 +179,24 @@ class StorageConfig:
 
 
 @dataclass(frozen=True)
+class BackblazeConfig:
+    key_id: str = ""
+    application_key: str = ""
+    bucket_name: str = ""
+    bucket_id: str = ""
+    state_sync_enabled: bool = True
+
+    @property
+    def enabled(self) -> bool:
+        return bool(
+            self.state_sync_enabled
+            and self.key_id.strip()
+            and self.application_key.strip()
+            and self.bucket_name.strip()
+        )
+
+
+@dataclass(frozen=True)
 class AppConfig:
     base_dir: Path
     storage: StorageConfig
@@ -194,6 +212,7 @@ class AppConfig:
     ffmpeg_bin: str
     feeds: tuple[FeedConfig, ...] = field(default_factory=tuple)
     transcription: TranscriptionConfig = field(default_factory=TranscriptionConfig)
+    backblaze: BackblazeConfig = field(default_factory=BackblazeConfig)
 
 
 def _resolve_optional_path(raw: str | None, base_dir: Path) -> Path | None:
@@ -571,6 +590,14 @@ def load_config(
         or TranscriptionConfig.api_base_url,
     )
 
+    backblaze = BackblazeConfig(
+        key_id=_env_str("B2_KEY_ID", ""),
+        application_key=_env_str("B2_APPLICATION_KEY", ""),
+        bucket_name=_env_str("B2_BUCKET_NAME", ""),
+        bucket_id=_env_str("B2_BUCKET_ID", ""),
+        state_sync_enabled=_env_bool("B2_STATE_SYNC_ENABLED", True),
+    )
+
     return AppConfig(
         base_dir=resolved_base,
         storage=storage,
@@ -583,8 +610,9 @@ def load_config(
         internet_archive=internet_archive,
         telegram=telegram,
         publisher_backend=publisher_backend,
-        ffmpeg_bin=_env_str("FFMPEG_BIN", "ffmpeg") or "ffmpeg",
+        ffmpeg_bin=_env_str("FFMPEG_BIN", "ffmpeg"),
         feeds=feeds,
         transcription=transcription,
+        backblaze=backblaze,
     )
 

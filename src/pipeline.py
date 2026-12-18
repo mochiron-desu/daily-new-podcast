@@ -35,6 +35,7 @@ from .memory import (
     build_weekly_synthesis_prompt,
     match_developing_arcs,
 )
+from .memory.b2_sync import download_state_db, upload_state_db
 from .memory.chronicle_prompt import build_chronicle_prompt
 from .memory.debate_prompt import build_debate_prompt
 from .notifications import TelegramNotifier
@@ -172,6 +173,12 @@ async def _run_daily_pipeline_impl(
     weekly: bool | None = None,
 ) -> PipelineResult:
     ensure_dir(cfg.storage.root)
+    if db is None and cfg.backblaze.enabled and not dry_run:
+        try:
+            await download_state_db(cfg.backblaze, cfg.podcast.show_id, cfg.storage.db_path)
+        except Exception as b2_exc:
+            logger.warning("B2 state download failed (continuing with local state): %s", b2_exc)
+
     state_db = db or StateDB(cfg.storage.db_path)
     pub = publisher or build_publisher(cfg, state_db)
     tg = notifier or TelegramNotifier(cfg.telegram)
@@ -700,6 +707,13 @@ async def _run_daily_pipeline_impl(
                 stale_arc_days=cfg.harvester.stale_arc_days,
             )
             summary_preview = "\n".join(f"• [{c.category}] {c.headline}" for c in clusters[:4])
+
+        # 7b. Sync updated state.sqlite back to Backblaze B2 (if enabled)
+        if cfg.backblaze.enabled and not dry_run:
+            try:
+                await upload_state_db(cfg.backblaze, cfg.podcast.show_id, cfg.storage.db_path)
+            except Exception as b2_exc:
+                logger.warning("B2 state upload failed (episode still published): %s", b2_exc)
 
         await _notify(
             "Episode Published",
