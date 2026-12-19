@@ -12,6 +12,8 @@ podcast:
   mp3_bitrate: "192k"
   sample_rate: 44100
   target_lufs: -16.0
+  intro_audio_path: "assets/the_hollow_hours/intro.mp3"
+  outro_audio_path: "assets/the_hollow_hours/outro.mp3"
   cover_art_path: "assets/the_hollow_hours/cover.jpg"
   topics_dir: "topics/the_hollow_hours"
   notebook_generation_timeout_seconds: 1800

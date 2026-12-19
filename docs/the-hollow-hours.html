@@ -1,0 +1,76 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>The Hollow Hours — Episode Dossiers</title>
+  <meta name="description" content="Long-form investigations into historical horror, folklore, cold cases, missing persons, and documented historical mysteries." />
+  <meta name="theme-color" content="#7f1d1d" />
+  <link rel="canonical" href="https://mochiron-desu.github.io/daily-new-podcast/the-hollow-hours.html" />
+  <meta property="og:type" content="website" />
+  <meta property="og:site_name" content="Mochiron Desu — Podcast Dossiers" />
+  <meta property="og:title" content="The Hollow Hours — Episode Dossiers" />
+  <meta property="og:description" content="Long-form investigations into historical horror, folklore, cold cases, missing persons, and documented historical mysteries." />
+  <meta property="og:url" content="https://mochiron-desu.github.io/daily-new-podcast/the-hollow-hours.html" />
+  <meta property="og:image" content="https://mochiron-desu.github.io/daily-new-podcast/assets/cover-the-hollow-hours-thumb.webp" />
+  <meta name="twitter:card" content="summary" />
+  <meta name="twitter:title" content="The Hollow Hours — Episode Dossiers" />
+  <meta name="twitter:description" content="Long-form investigations into historical horror, folklore, cold cases, missing persons, and documented historical mysteries." />
+  <link rel="icon" type="image/svg+xml" href="./assets/favicon.svg" />
+  <link rel="preload" href="./podcasts/the-hollow-hours.xml" as="fetch" crossorigin />
+  <link rel="preload" href="./dossiers/the-hollow-hours/manifest.json" as="fetch" crossorigin />
+  <link rel="stylesheet" href="./assets/blog.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <a class="brand" href="./index.html">Podcast Dossiers</a>
+      <nav class="nav-links">
+        <a class="nav-link" href="./index.html">All Shows</a>
+        <a class="nav-link" href="./morning-briefing.html">Daily News Bites</a>
+        <a class="nav-link" href="./against-the-grain.html">Against The Grain</a>
+        <a class="nav-link active" href="./the-hollow-hours.html">The Hollow Hours</a>
+      </nav>
+    </div>
+  </header>
+
+  <main class="container">
+    <div class="blog-header">
+      <img class="blog-header-cover" src="./assets/cover-the-hollow-hours-thumb.webp" alt="The Hollow Hours" width="72" height="72" decoding="async" />
+      <div class="blog-header-info">
+        <h1>The Hollow Hours — Episode Dossiers</h1>
+        <p>Long-form investigations into historical horror, folklore, cold cases, missing persons, and documented historical mysteries.</p>
+      </div>
+      <div class="blog-header-actions">
+        <a class="btn" href="./podcasts/the-hollow-hours.xml">RSS Feed</a>
+      </div>
+    </div>
+
+    <div class="blog-layout">
+      <aside id="episode-sidebar" class="sidebar">
+        <button id="sidebar-toggle" class="btn sidebar-toggle" type="button" aria-expanded="false" aria-controls="sidebar-drawer">
+          <span>Browse Episodes</span>
+          <span class="sidebar-toggle-icon" aria-hidden="true">&#9662;</span>
+        </button>
+        <div id="sidebar-drawer" class="sidebar-drawer">
+          <input id="episode-search" class="search-input" type="search" placeholder="Search episodes or cases..." />
+          <div id="episode-list" class="episode-list"></div>
+        </div>
+      </aside>
+
+      <article id="article-content" class="article-card">
+        <div class="empty-state">Loading episodes...</div>
+      </article>
+    </div>
+  </main>
+
+  <script src="./assets/blog.js"></script>
+  <script>
+    window.PodcastBlog.initShowBlog({
+      rssUrl: "./podcasts/the-hollow-hours.xml",
+      manifestUrl: "./dossiers/the-hollow-hours/manifest.json",
+      dossierBaseUrl: "./dossiers/the-hollow-hours"
+    });
+  </script>
+</body>
+</html>
