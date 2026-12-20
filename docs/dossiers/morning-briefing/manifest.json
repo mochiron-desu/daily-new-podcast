@@ -1,6 +1,14 @@
 {
   "episodes": [
     {
+      "date": "2026-12-20",
+      "guid": "daily-news-2026-12-20",
+      "title": "Week in Review - 2026-12-20",
+      "file": "dossier_2026-12-20.md",
+      "category": "Weekly Synthesis",
+      "transcript_url": "https://mochiron-desu.github.io/daily-new-podcast/transcripts/morning-briefing/2026-12-20.vtt"
+    },
+    {
       "date": "2026-12-19",
       "guid": "daily-news-2026-12-19",
       "title": "Daily Brief — 2026-12-19",
