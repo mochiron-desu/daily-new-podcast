@@ -63,6 +63,16 @@ class RunLockRecord:
     expires_at: str
 
 
+@dataclass(frozen=True)
+class CustomEpisodeRecord:
+    queue_id: str
+    title: str
+    material: str
+    status: str
+    created_at: str
+    consumed_at: str
+
+
 class _TracedSQLiteConnection:
     """Route conn.execute(...) through conn.cursor() so opentelemetry-instrumentation-sqlite3 captures spans."""
 
@@ -153,6 +163,15 @@ class StateDB:
                     source_url TEXT NOT NULL DEFAULT '',
                     aired_at TEXT NOT NULL,
                     UNIQUE(topic_id, episode_date)
+                );
+
+                CREATE TABLE IF NOT EXISTS custom_episode_queue (
+                    queue_id TEXT PRIMARY KEY,
+                    title TEXT NOT NULL,
+                    material TEXT NOT NULL,
+                    status TEXT NOT NULL DEFAULT 'queued',
+                    created_at TEXT NOT NULL,
+                    consumed_at TEXT NOT NULL DEFAULT ''
                 );
                 """
             )
@@ -531,8 +550,74 @@ class StateDB:
             )
             return cur.rowcount > 0
 
+    def enqueue_custom_episode(self, title: str, material: str, queue_id: str) -> CustomEpisodeRecord:
+        """Persist freeform material for the next custom Against the Grain episode."""
+        created_at = _utc_now_iso()
+        record = CustomEpisodeRecord(
+            queue_id=queue_id,
+            title=title.strip(),
+            material=material,
+            status="queued",
+            created_at=created_at,
+            consumed_at="",
+        )
+        with self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO custom_episode_queue
+                    (queue_id, title, material, status, created_at, consumed_at)
+                VALUES (?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    record.queue_id,
+                    record.title,
+                    record.material,
+                    record.status,
+                    record.created_at,
+                    record.consumed_at,
+                ),
+            )
+        return record
+
+    def get_next_custom_episode(self) -> CustomEpisodeRecord | None:
+        """Return the oldest queued custom episode without consuming it."""
+        with self._connect() as conn:
+            row = conn.execute(
+                """
+                SELECT queue_id, title, material, status, created_at, consumed_at
+                FROM custom_episode_queue
+                WHERE status = 'queued'
+                ORDER BY created_at ASC, queue_id ASC
+                LIMIT 1
+                """
+            ).fetchone()
+        if row is None:
+            return None
+        return CustomEpisodeRecord(
+            queue_id=row["queue_id"],
+            title=row["title"],
+            material=row["material"],
+            status=row["status"],
+            created_at=row["created_at"],
+            consumed_at=row["consumed_at"],
+        )
+
+    def consume_custom_episode(self, queue_id: str) -> bool:
+        """Mark custom material consumed only after the episode publishes successfully."""
+        consumed_at = _utc_now_iso()
+        with self._connect() as conn:
+            cur = conn.execute(
+                """
+                UPDATE custom_episode_queue
+                SET status = 'consumed', consumed_at = ?
+                WHERE queue_id = ? AND status = 'queued'
+                """,
+                (consumed_at, queue_id),
+            )
+            return cur.rowcount > 0
+
     def export_state(self) -> dict[str, Any]:
-        """Serialize story_arcs and episodes for peer/primary synchronization."""
+        """Serialize state for peer/primary synchronization."""
         with self._connect() as conn:
             arcs = [
                 asdict(self._row_to_arc(r))
@@ -556,10 +641,20 @@ class StateDB:
                     """
                 ).fetchall()
             ]
+            custom_episodes = [
+                dict(r)
+                for r in conn.execute(
+                    """
+                    SELECT queue_id, title, material, status, created_at, consumed_at
+                    FROM custom_episode_queue
+                    """
+                ).fetchall()
+            ]
         return {
             "exported_at": _utc_now_iso(),
             "story_arcs": arcs,
             "episodes": episodes,
+            "custom_episodes": custom_episodes,
         }
 
     def merge_state(self, payload: dict[str, Any]) -> dict[str, int]:
@@ -568,6 +663,8 @@ class StateDB:
         episodes_merged = 0
         incoming_arcs = payload.get("story_arcs") or []
         incoming_episodes = payload.get("episodes") or []
+        incoming_custom_episodes = payload.get("custom_episodes") or []
+        custom_episodes_merged = 0
 
         with self._connect() as conn:
             for item in incoming_arcs:
@@ -709,7 +806,47 @@ class StateDB:
                     )
                     episodes_merged += 1
 
-        return {"story_arcs": arcs_merged, "episodes": episodes_merged}
+            for item in incoming_custom_episodes:
+                queue_id = item.get("queue_id")
+                if not queue_id:
+                    continue
+                local = conn.execute(
+                    "SELECT status, created_at, consumed_at FROM custom_episode_queue WHERE queue_id = ?",
+                    (queue_id,),
+                ).fetchone()
+                if local is None:
+                    conn.execute(
+                        """
+                        INSERT INTO custom_episode_queue
+                            (queue_id, title, material, status, created_at, consumed_at)
+                        VALUES (?, ?, ?, ?, ?, ?)
+                        """,
+                        (
+                            queue_id,
+                            item.get("title", "Untitled custom episode"),
+                            item.get("material", ""),
+                            item.get("status", "queued"),
+                            item.get("created_at", ""),
+                            item.get("consumed_at", ""),
+                        ),
+                    )
+                    custom_episodes_merged += 1
+                elif str(item.get("status") or "queued") == "consumed" and local["status"] != "consumed":
+                    conn.execute(
+                        """
+                        UPDATE custom_episode_queue
+                        SET status = 'consumed', consumed_at = ?
+                        WHERE queue_id = ?
+                        """,
+                        (item.get("consumed_at", ""), queue_id),
+                    )
+                    custom_episodes_merged += 1
+
+        return {
+            "story_arcs": arcs_merged,
+            "episodes": episodes_merged,
+            "custom_episodes": custom_episodes_merged,
+        }
 
     def record_topic_aired(
         self,

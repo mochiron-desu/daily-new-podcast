@@ -1,6 +1,6 @@
 """SQLite memory engine, story arc tracking, distributed run locks, and continuity prompts."""
 
-from .db import EpisodeRecord, RunLockRecord, StateDB, StoryArcRecord
+from .db import CustomEpisodeRecord, EpisodeRecord, RunLockRecord, StateDB, StoryArcRecord
 from .prompt_builder import (
     build_continuity_prompt,
     build_weekly_synthesis_prompt,
@@ -9,6 +9,7 @@ from .prompt_builder import (
 
 __all__ = [
     "EpisodeRecord",
+    "CustomEpisodeRecord",
     "RunLockRecord",
     "StateDB",
     "StoryArcRecord",

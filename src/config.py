@@ -331,13 +331,15 @@ def load_config(
     if dotenv_path.exists():
         load_dotenv(dotenv_path=dotenv_path, override=False)
 
+    requested_show = show or _env_str("PODCAST_SHOW", "")
+
     if config_path is not None:
         yaml_path = config_path
-    elif show:
+    elif requested_show:
         candidates = [
-            resolved_base / "configs" / f"{show}.yaml",
-            resolved_base / f"config_{show}.yaml",
-            resolved_base / f"{show}.yaml",
+            resolved_base / "configs" / f"{requested_show}.yaml",
+            resolved_base / f"config_{requested_show}.yaml",
+            resolved_base / f"{requested_show}.yaml",
         ]
         yaml_path = next((c for c in candidates if c.is_file()), resolved_base / "config.yaml")
     else:
@@ -350,7 +352,7 @@ def load_config(
     harv_raw = raw_cfg.get("harvester", {}) or {}
     feeds_raw = raw_cfg.get("feeds", []) or []
 
-    show_id = str(pod_raw.get("show_id", show or "daily_news")).strip()
+    show_id = str(pod_raw.get("show_id", requested_show or "daily_news")).strip()
     show_type = str(pod_raw.get("show_type", "news")).strip()
 
     raw_storage = _env_str("STORAGE_DIR", "./storage")

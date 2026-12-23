@@ -228,6 +228,42 @@ powershell -ExecutionPolicy Bypass -File .\scripts\install_windows_task.ps1 -Wit
 | `python -m src.cli status` | Displays JSON status of today's run, storage usage, and active story arcs. |
 | `python -m src.cli serve` | Runs the FastAPI server with scheduled runner, `22:00` auth checks, and peer sync endpoints. |
 | `python -m src.cli topic-bank <fetch\|list\|simulate>` | Fetches, inspects, or simulates zero-reuse rotation for *Against The Grain* debate topics. |
+| `python -m src.cli queue-custom --show against_the_grain --topic "..." --material-file notes.md` | Queues a freeform information dump as the next *Against The Grain* episode. |
+
+### Queueing a custom Against the Grain episode
+
+The debate show supports a persistent custom-episode queue. The queued material is stored in the show's SQLite state database, so it survives Railway cron restarts and is included in the existing Railway/fallback state synchronization. The next successful *Against the Grain* run consumes the oldest queued item instead of selecting a topic from the normal topic bank. If NotebookLM or publishing fails, the item remains queued for retry.
+
+Queue material locally:
+
+```bash
+python -m src.cli queue-custom \
+  --show against_the_grain \
+  --topic "Your episode topic" \
+  --material-file /path/to/information-dump.md
+```
+
+Or paste it through stdin:
+
+```bash
+cat /path/to/information-dump.md | python -m src.cli queue-custom \
+  --show against_the_grain \
+  --topic "Your episode topic" \
+  --material-stdin
+```
+
+To place it directly on the Railway primary node, use the authenticated API endpoint:
+
+```bash
+python -m src.cli queue-custom \
+  --show against_the_grain \
+  --remote-url https://YOUR-RAILWAY-HOST \
+  --topic "Your episode topic" \
+  --material-file /path/to/information-dump.md \
+  --api-token "$API_TOKEN"
+```
+
+Set `PODCAST_SHOW=against_the_grain` on the Railway Against the Grain service if its start command remains the generic `python -m src.cli run-once`. The queued item will then be used by the next scheduled run. Do not use the custom queue endpoint without `API_TOKEN` on a public Railway service.
 
 ---
 

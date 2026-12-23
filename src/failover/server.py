@@ -6,6 +6,7 @@ import asyncio
 import hmac
 import logging
 import time
+import uuid
 from contextlib import asynccontextmanager, suppress
 from dataclasses import asdict
 from datetime import date, timedelta
@@ -49,6 +50,11 @@ class RunTriggerRequest(BaseModel):
     dry_run: bool = False
     force: bool = False
     reason: str = "manual"
+
+
+class CustomEpisodeRequest(BaseModel):
+    title: str
+    material: str
 
 
 def _extract_token(request: Request) -> str:
@@ -257,6 +263,28 @@ def create_app(
     async def merge_state(payload: dict[str, Any]) -> dict[str, Any]:
         counts = state_db.merge_state(payload)
         return {"merged": counts}
+
+    @app.post("/api/custom-episodes", status_code=201, dependencies=[Depends(verify_auth)])
+    async def queue_custom_episode(req: CustomEpisodeRequest) -> dict[str, Any]:
+        title = req.title.strip()
+        material = req.material.strip()
+        if not title:
+            raise HTTPException(status_code=400, detail="title must not be empty")
+        if not material:
+            raise HTTPException(status_code=400, detail="material must not be empty")
+        if len(material) > 5_000_000:
+            raise HTTPException(status_code=413, detail="material exceeds the 5 MB limit")
+        record = state_db.enqueue_custom_episode(
+            title=title,
+            material=material,
+            queue_id=str(uuid.uuid4()),
+        )
+        return {
+            "queued": True,
+            "queue_id": record.queue_id,
+            "title": record.title,
+            "next_scheduled_run_will_consume_it": True,
+        }
 
     @app.post("/api/lock/acquire", dependencies=[Depends(verify_auth)])
     async def acquire_lock(req: LockRequest) -> dict[str, Any]:

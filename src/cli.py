@@ -6,6 +6,7 @@ import argparse
 import asyncio
 import json
 import sys
+import uuid
 from datetime import date
 from pathlib import Path
 
@@ -22,6 +23,7 @@ from .harvester.topic_engine import (
     select_today_topic,
 )
 from .memory import StateDB
+from .memory.b2_sync import download_state_db, upload_state_db
 from .notifications import check_telegram_credentials
 from .pipeline import run_daily_pipeline
 from .processor import AudioMasteringError, resolve_ffmpeg_binary
@@ -204,6 +206,36 @@ def build_parser() -> argparse.ArgumentParser:
     tb_sim = tb_sub.add_parser("simulate", help="Run multi-day simulation verifying zero reuse and web refresh")
     tb_sim.add_argument("--days", type=int, default=14, help="Number of days to simulate")
 
+    queue_p = sub.add_parser(
+        "queue-custom",
+        parents=[common_p],
+        help="Queue freeform material as the next Against the Grain episode",
+    )
+    queue_p.add_argument("--topic", required=True, help="Episode topic/title")
+    material_group = queue_p.add_mutually_exclusive_group(required=True)
+    material_group.add_argument("--material-file", help="Text/Markdown file containing the information dump")
+    material_group.add_argument(
+        "--material-stdin",
+        action="store_true",
+        help="Read the information dump from stdin",
+    )
+    material_group.add_argument("--material", help="Small information dump supplied directly")
+    queue_p.add_argument(
+        "--remote-url",
+        default=None,
+        help="Queue on a Railway/API node instead of the local SQLite state",
+    )
+    queue_p.add_argument(
+        "--api-token",
+        default=None,
+        help="API token for --remote-url (defaults to API_TOKEN)",
+    )
+    queue_p.add_argument(
+        "--no-b2-sync",
+        action="store_true",
+        help="Skip downloading/uploading state.sqlite from Backblaze B2 when queueing locally",
+    )
+
     return parser
 
 
@@ -299,6 +331,57 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.command == "status":
         return asyncio.run(_cmd_status(args))
+
+    if args.command == "queue-custom":
+        cfg = load_config(base_dir=base_dir, config_path=config_path, show=args.show or "against_the_grain")
+        if args.material_file:
+            material = Path(args.material_file).read_text(encoding="utf-8")
+        elif args.material_stdin:
+            material = sys.stdin.read()
+        else:
+            material = args.material
+
+        title = args.topic.strip()
+        material = (material or "").strip()
+        if not title:
+            parser.error("--topic must not be empty")
+        if not material:
+            parser.error("material must not be empty")
+        if len(material) > 5_000_000:
+            parser.error("material exceeds the 5 MB limit")
+
+        remote_url = (args.remote_url or "").rstrip("/")
+        if remote_url:
+            token = args.api_token or cfg.failover.api_token
+            response = httpx.post(
+                f"{remote_url}/api/custom-episodes",
+                json={"title": title, "material": material},
+                headers={"X-API-Token": token} if token else {},
+                timeout=cfg.schedule.http_timeout_seconds,
+            )
+            response.raise_for_status()
+            print(json.dumps(response.json(), indent=2))
+        else:
+            b2_synced = False
+            if cfg.backblaze.enabled and not args.no_b2_sync:
+                asyncio.run(
+                    download_state_db(cfg.backblaze, cfg.podcast.show_id, cfg.storage.db_path)
+                )
+            db = StateDB(cfg.storage.db_path)
+            record = db.enqueue_custom_episode(title, material, str(uuid.uuid4()))
+            if cfg.backblaze.enabled and not args.no_b2_sync:
+                b2_synced = asyncio.run(
+                    upload_state_db(cfg.backblaze, cfg.podcast.show_id, cfg.storage.db_path)
+                )
+            print(json.dumps({
+                "queued": True,
+                "queue_id": record.queue_id,
+                "title": record.title,
+                "storage": str(cfg.storage.db_path),
+                "b2_synced": b2_synced,
+                "next_scheduled_run_will_consume_it": True,
+            }, indent=2))
+        return 0
 
     if args.command == "doctor":
         return asyncio.run(_cmd_doctor(args))

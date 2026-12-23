@@ -49,6 +49,19 @@ def build_debate_prompt(
         f"6. Closing: End with a single sharp, provocative question directed at the listener, referencing '{show_title}'.",
     ]
 
+    if topic.category == "custom":
+        lines.extend(
+            [
+                "",
+                "CUSTOM SOURCE MODE:",
+                "• The dossier contains user-supplied research material for this episode.",
+                "• Treat that material as the primary source. Do not replace it with the normal topic bank or generic current affairs.",
+                "• Extract the central disagreement from the material and make both hosts argue the strongest positions it supports.",
+                "• Do not invent names, studies, quotations, events, or factual claims. If the material is uncertain or incomplete, say so explicitly.",
+                "• The raw material may be unstructured. Organize it into a coherent, adversarial conversation while preserving its important nuances.",
+            ]
+        )
+
     prompt_text = "\n".join(lines).strip() + "\n"
     atomic_write_text(prompt_file, prompt_text)
     return prompt_text, prompt_file

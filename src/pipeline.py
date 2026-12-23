@@ -24,12 +24,14 @@ from .harvester.chronicle_engine import (
 from .harvester.debate_dossier import build_debate_dossier
 from .harvester.topic_engine import (
     DebateTopic,
+    SidePerspective,
     ensure_topic_bank_fresh,
     fetch_1000wordphilosophy_topics,
     load_local_topics,
     select_today_topic,
 )
 from .memory import (
+    CustomEpisodeRecord,
     StateDB,
     build_continuity_prompt,
     build_weekly_synthesis_prompt,
@@ -185,6 +187,9 @@ async def _run_daily_pipeline_impl(
 
     ep_date = target_date or now_in_timezone(cfg.schedule.timezone).date()
     date_str = ep_date.isoformat()
+    custom_episode: CustomEpisodeRecord | None = None
+    if cfg.podcast.show_type == "debate":
+        custom_episode = state_db.get_next_custom_episode()
     if cfg.podcast.show_type != "news":
         is_weekly = False
     elif weekly is not None:
@@ -201,7 +206,7 @@ async def _run_daily_pipeline_impl(
     )
     episode_title = title_tmpl.format(
         date=date_str,
-        topic=cfg.podcast.show_title,
+        topic=custom_episode.title if custom_episode else cfg.podcast.show_title,
     )
     effective_podcast_cfg = (
         replace(cfg.podcast, audio_length=cfg.podcast.weekly_audio_length)
@@ -373,25 +378,51 @@ async def _run_daily_pipeline_impl(
             clusters = []
             matched_arcs = []
         elif cfg.podcast.show_type == "debate":
+            if custom_episode is not None:
+                topic = DebateTopic(
+                    id=f"custom-{custom_episode.queue_id}",
+                    title=custom_episode.title,
+                    category="custom",
+                    question=custom_episode.title,
+                    side_a=SidePerspective(
+                        name="The strongest position supported by the supplied material",
+                        thinkers="As identified from the supplied material",
+                        thesis="Build the strongest charitable case supported by the source material.",
+                    ),
+                    side_b=SidePerspective(
+                        name="The strongest opposing position",
+                        thinkers="As identified from the supplied material",
+                        thesis="Build the strongest serious objection or alternative interpretation supported by the source material.",
+                    ),
+                    thought_experiment=(
+                        "Use the concrete cases, examples, or dilemmas in the supplied material. "
+                        "If none are present, construct a clearly labeled test case without inventing factual claims."
+                    ),
+                    reading_excerpt=custom_episode.material,
+                )
+                logger.info("Using queued custom episode material: '%s'", custom_episode.title)
+            else:
+                topic = None
             topics_dir = cfg.podcast.topics_dir or (cfg.base_dir / "topics")
-            # Auto-replenish from the web if unplayed topics run low
-            try:
-                ensure_topic_bank_fresh(topics_dir, state_db, min_unplayed_threshold=4)
-            except Exception as refresh_exc:
-                logger.warning("Topic auto-replenish warning: %s", refresh_exc)
+            if topic is None:
+                # Auto-replenish from the web if unplayed topics run low
+                try:
+                    ensure_topic_bank_fresh(topics_dir, state_db, min_unplayed_threshold=4)
+                except Exception as refresh_exc:
+                    logger.warning("Topic auto-replenish warning: %s", refresh_exc)
 
-            available_topics = load_local_topics(topics_dir)
-            if not available_topics:
-                available_topics = fetch_1000wordphilosophy_topics(limit=10)
-            if not available_topics:
-                raise RuntimeError("No debate topics could be loaded or fetched from topic bank.")
+                available_topics = load_local_topics(topics_dir)
+                if not available_topics:
+                    available_topics = fetch_1000wordphilosophy_topics(limit=10)
+                if not available_topics:
+                    raise RuntimeError("No debate topics could be loaded or fetched from topic bank.")
 
-            topic = select_today_topic(
-                available_topics,
-                state_db,
-                ep_date,
-                topics_dir=topics_dir,
-            )
+                topic = select_today_topic(
+                    available_topics,
+                    state_db,
+                    ep_date,
+                    topics_dir=topics_dir,
+                )
             logger.info("Selected debate topic: '%s' (category=%s)", topic.title, topic.category)
             episode_title = cfg.podcast.episode_title_template.format(
                 date=date_str,
@@ -686,6 +717,8 @@ async def _run_daily_pipeline_impl(
                 episode_date=ep_date,
                 source_url=topic.source_urls[0] if topic.source_urls else "",
             )
+            if custom_episode is not None:
+                state_db.consume_custom_episode(custom_episode.queue_id)
             summary_preview = f"• [{topic.category}] {topic.title}\n• Q: {topic.question}"
         else:
             topics = [c.headline for c in clusters[:8]]
