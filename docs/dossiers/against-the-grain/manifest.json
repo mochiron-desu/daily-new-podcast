@@ -1,6 +1,14 @@
 {
   "episodes": [
     {
+      "date": "2026-12-25",
+      "guid": "against-the-grain-2026-12-25",
+      "title": "Philosophy of Science: What is Science and How Does It Work? — 2026-12-25",
+      "file": "dossier_2026-12-25_philosophy-of-science.md",
+      "category": "cognitive_ethics",
+      "transcript_url": "https://mochiron-desu.github.io/daily-new-podcast/transcripts/against-the-grain/2026-12-25.vtt"
+    },
+    {
       "date": "2026-12-24",
       "guid": "against-the-grain-2026-12-24",
       "title": "Ethics of Care vs Abstract Justice: Relational Morality — 2026-12-24",
