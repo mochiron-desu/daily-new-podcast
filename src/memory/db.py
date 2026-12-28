@@ -888,6 +888,20 @@ class StateDB:
             rows = conn.execute("SELECT DISTINCT topic_id FROM topic_history").fetchall()
         return {str(r["topic_id"]) for r in rows}
 
+    def get_all_aired_topic_titles(self) -> set[str]:
+        """Return set of all topic titles ever aired across topic_history."""
+        with self._connect() as conn:
+            rows = conn.execute("SELECT DISTINCT title FROM topic_history WHERE title != ''").fetchall()
+        return {str(r["title"]) for r in rows}
+
+    def get_all_aired_topic_source_urls(self) -> set[str]:
+        """Return set of all source URLs ever aired across topic_history."""
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT DISTINCT source_url FROM topic_history WHERE source_url != ''"
+            ).fetchall()
+        return {str(r["source_url"]).strip().rstrip("/").lower() for r in rows if str(r["source_url"]).strip()}
+
     def get_last_aired_topic_category(self) -> str | None:
         """Return the category of the most recently aired topic, or None if none aired yet."""
         with self._connect() as conn:

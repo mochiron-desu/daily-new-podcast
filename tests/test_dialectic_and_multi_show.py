@@ -23,10 +23,15 @@ from src.memory.debate_prompt import build_debate_prompt
 from src.pipeline import run_daily_pipeline
 
 
-def _make_dummy_topic(topic_id: str = "test-topic", category: str = "philosophy") -> DebateTopic:
+def _make_dummy_topic(
+    topic_id: str = "test-topic",
+    category: str = "philosophy",
+    title: str | None = None,
+    source_urls: tuple[str, ...] | None = None,
+) -> DebateTopic:
     return DebateTopic(
         id=topic_id,
-        title="Test Dilemma",
+        title=title or f"Test Dilemma {topic_id}",
         category=category,
         question="Is test dilemma real?",
         side_a=SidePerspective(
@@ -45,7 +50,7 @@ def _make_dummy_topic(topic_id: str = "test-topic", category: str = "philosophy"
         ),
         thought_experiment="Consider case X where Y collides with Z.",
         reading_excerpt="Context excerpt text.",
-        source_urls=("https://example.com/source",),
+        source_urls=source_urls if source_urls is not None else (f"https://example.com/{topic_id}",),
         tags=("test",),
     )
 
@@ -184,3 +189,42 @@ def test_bruteforce_zero_repetition_and_programmatic_web_fetch(tmp_path: Path) -
     aired_in_db = db.get_all_aired_topic_ids()
     for tid in selected_topic_ids:
         assert tid in aired_in_db
+
+
+def test_topic_selection_blocks_duplicate_title_and_url_with_different_id(tmp_path: Path) -> None:
+    """Topics already aired under a different ID/slug must never be selected again."""
+    db = StateDB(tmp_path / "state.sqlite")
+    # Simulate backfilled history with slugified title and entity-encoded text
+    db.record_topic_aired(
+        "empathy-nonviolent-communication-vs-hard-boundary-enforcement",
+        "philosophy",
+        "Empathy &amp; Nonviolent Communication vs Hard Boundary Enforcement",
+        date(2026, 11, 22),
+    )
+    db.record_topic_aired(
+        "vegetarianism-and-veganism-the-ethics-of-eating-animals",
+        "philosophy",
+        "Vegetarianism and Veganism: The Ethics of Eating Animals",
+        date(2026, 12, 5),
+        source_url="https://1000wordphilosophy.com/vegetarianism-veganism/",
+    )
+
+    dup_by_title = _make_dummy_topic(
+        "nonviolent-communication-vs-hard-boundaries",
+        "relationships",
+        title="Empathy & Nonviolent Communication vs Hard Boundary Enforcement",
+    )
+    dup_by_url = _make_dummy_topic(
+        "alt-veg-id",
+        "ethics",
+        title="Different Title For Same Essay",
+        source_urls=("https://1000wordphilosophy.com/vegetarianism-veganism",),
+    )
+    fresh = _make_dummy_topic(
+        "fresh-topic",
+        "ethics",
+        title="Completely Fresh Topic",
+    )
+
+    picked = select_today_topic([dup_by_title, dup_by_url, fresh], db, target_date=date(2026, 12, 29))
+    assert picked.id == "fresh-topic"

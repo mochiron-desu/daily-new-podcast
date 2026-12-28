@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import html
 import logging
 import re
 import urllib.request
@@ -355,6 +356,44 @@ def save_topic_to_yaml(topic: DebateTopic, output_dir: Path) -> Path:
     return file_path
 
 
+def _normalize_topic_title(title: str) -> str:
+    """Normalize a topic title for deduplication across ID/slug mismatches."""
+    text = html.unescape(title or "").lower()
+    text = re.sub(r"[^a-z0-9]+", " ", text)
+    return text.strip()
+
+
+def _normalize_url(url: str) -> str:
+    return (url or "").strip().rstrip("/").lower()
+
+
+def _get_aired_fingerprints(db: StateDB) -> tuple[set[str], set[str], set[str]]:
+    aired_ids = db.get_all_aired_topic_ids()
+    aired_titles = {_normalize_topic_title(t) for t in db.get_all_aired_topic_titles()}
+    aired_titles.discard("")
+    aired_urls = {_normalize_url(u) for u in db.get_all_aired_topic_source_urls()}
+    aired_urls.discard("")
+    return aired_ids, aired_titles, aired_urls
+
+
+def _is_topic_aired(
+    topic: DebateTopic,
+    aired_ids: set[str],
+    aired_titles: set[str],
+    aired_urls: set[str],
+) -> bool:
+    if topic.id in aired_ids:
+        return True
+    norm_title = _normalize_topic_title(topic.title)
+    if norm_title and norm_title in aired_titles:
+        return True
+    for url in topic.source_urls:
+        norm_url = _normalize_url(url)
+        if norm_url and norm_url in aired_urls:
+            return True
+    return False
+
+
 def ensure_topic_bank_fresh(
     topics_dir: Path,
     db: StateDB,
@@ -363,8 +402,8 @@ def ensure_topic_bank_fresh(
 ) -> int:
     """Check remaining unplayed topics, auto-fetching new ones from the web if low."""
     local_topics = load_local_topics(topics_dir)
-    aired_ids = db.get_all_aired_topic_ids()
-    unplayed = [t for t in local_topics if t.id not in aired_ids]
+    aired_ids, aired_titles, aired_urls = _get_aired_fingerprints(db)
+    unplayed = [t for t in local_topics if not _is_topic_aired(t, aired_ids, aired_titles, aired_urls)]
 
     if len(unplayed) >= min_unplayed_threshold:
         return 0
@@ -375,7 +414,24 @@ def ensure_topic_bank_fresh(
         min_unplayed_threshold,
     )
     existing_ids = {t.id for t in local_topics} | aired_ids
+    existing_titles = {_normalize_topic_title(t.title) for t in local_topics} | aired_titles
+    existing_urls = {_normalize_url(u) for t in local_topics for u in t.source_urls} | aired_urls
     added = 0
+
+    def _try_save(topic: DebateTopic) -> bool:
+        if _is_topic_aired(topic, existing_ids, existing_titles, existing_urls):
+            return False
+        save_topic_to_yaml(topic, topics_dir)
+        existing_ids.add(topic.id)
+        norm_title = _normalize_topic_title(topic.title)
+        if norm_title:
+            existing_titles.add(norm_title)
+        for url in topic.source_urls:
+            norm_url = _normalize_url(url)
+            if norm_url:
+                existing_urls.add(norm_url)
+        logger.info("Saved newly harvested topic: '%s' (%s)", topic.title, topic.id)
+        return True
 
     # Page through the 1000-Word Philosophy archive until threshold is met
     for page in range(1, 8):
@@ -383,20 +439,15 @@ def ensure_topic_bank_fresh(
         if not batch:
             break
         for t in batch:
-            if t.id not in existing_ids:
-                save_topic_to_yaml(t, topics_dir)
-                existing_ids.add(t.id)
+            if _try_save(t):
                 added += 1
-                logger.info("Saved newly harvested topic: '%s' (%s)", t.title, t.id)
         if len(unplayed) + added >= min_unplayed_threshold:
             break
 
     if added == 0:
         rss_batch = fetch_1000wordphilosophy_topics(limit=fetch_limit)
         for t in rss_batch:
-            if t.id not in existing_ids:
-                save_topic_to_yaml(t, topics_dir)
-                existing_ids.add(t.id)
+            if _try_save(t):
                 added += 1
 
     return added
@@ -410,15 +461,15 @@ def select_today_topic(
     topics_dir: Path | None = None,
 ) -> DebateTopic:
     """Select an unplayed debate topic with category rotation. Strictly NEVER repeats aired topics."""
-    aired_ids = db.get_all_aired_topic_ids()
-    unplayed = [t for t in topics if t.id not in aired_ids]
+    aired_ids, aired_titles, aired_urls = _get_aired_fingerprints(db)
+    unplayed = [t for t in topics if not _is_topic_aired(t, aired_ids, aired_titles, aired_urls)]
 
     # If unplayed is empty, attempt emergency on-the-fly fetch from internet
     if not unplayed:
         logger.warning("All local topics have been aired! Attempting on-the-fly web harvest...")
         fetched = fetch_1000wordphilosophy_topics(limit=15)
         for t in fetched:
-            if t.id not in aired_ids:
+            if not _is_topic_aired(t, aired_ids, aired_titles, aired_urls):
                 if topics_dir:
                     save_topic_to_yaml(t, topics_dir)
                 unplayed.append(t)
