@@ -1,6 +1,14 @@
 {
   "episodes": [
     {
+      "date": "2026-12-30",
+      "guid": "against-the-grain-2026-12-30",
+      "title": "Atheism: Believing God Does Not Exist — 2026-12-30",
+      "file": "dossier_2026-12-30_atheism.md",
+      "category": "philosophy",
+      "transcript_url": "https://mochiron-desu.github.io/daily-new-podcast/transcripts/against-the-grain/2026-12-30.vtt"
+    },
+    {
       "date": "2026-12-29",
       "guid": "against-the-grain-2026-12-29",
       "title": "Friedrich Nietzsche on Tragedy: Why Do We Like Tragic Art? — 2026-12-29",
