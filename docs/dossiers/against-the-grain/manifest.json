@@ -1,6 +1,14 @@
 {
   "episodes": [
     {
+      "date": "2027-01-01",
+      "guid": "against-the-grain-2027-01-01",
+      "title": "Phenomenology: Describing Experiences From a First-Person Perspective — 2027-01-01",
+      "file": "dossier_2027-01-01_phenomenology.md",
+      "category": "philosophy",
+      "transcript_url": "https://mochiron-desu.github.io/daily-new-podcast/transcripts/against-the-grain/2027-01-01.vtt"
+    },
+    {
       "date": "2026-12-31",
       "guid": "against-the-grain-2026-12-31",
       "title": "Help Us Reach Half a Million Readers in 2026 — and Win a $50 Gift Card! — 2026-12-31",
